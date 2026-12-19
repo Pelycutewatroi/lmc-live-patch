@@ -1,0 +1,199 @@
+package live;
+import android.app.*;
+import android.content.*;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.hardware.camera2.*;
+import android.media.Image;
+import android.net.Uri;
+import android.os.*;
+import android.util.Log;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.nio.*;
+import java.nio.channels.FileChannel;
+import java.nio.file.*;
+import java.text.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+public final class Live {
+ static final String TAG="LMC-Live";
+ static final Handler main=new Handler(Looper.getMainLooper());
+ static volatile Recorder active;
+ static volatile Activity owner;
+ static volatile Context app;
+ static Button button;
+ static SharedPreferences prefs;
+ static final AtomicBoolean saving=new AtomicBoolean();
+ static final ExecutorService mux=Executors.newSingleThreadExecutor(r->new Thread(r,"Live-Mux"));
+ static long now(){return System.nanoTime()/1000;}
+ static boolean vi(){return "vi".equals(Locale.getDefault().getLanguage());}
+ static void notice(String text){main.post(()->{if(owner!=null)Toast.makeText(app,text,Toast.LENGTH_SHORT).show();});}
+ static void status(Recorder r,String text){main.post(()->{if(active==r&&button!=null)button.setText("Live • "+text);});}
+ public static void resume(Activity a){
+  try{
+   if(owner==a&&button!=null)return;
+   if(owner!=null)pause(owner);
+   owner=a;app=a.getApplicationContext();prefs=app.getSharedPreferences("live_local_v1",0);
+   a.getWindow().getDecorView().post(()->{
+    if(owner!=a||a.isFinishing()||a.isDestroyed())return;
+    try{
+     button=new Button(a);button.setAllCaps(false);button.setTextSize(11);button.setTextColor(Color.WHITE);
+     button.setBackgroundColor(0x99000000);button.setPadding(dp(9),0,dp(9),0);
+     button.setOnClickListener(v->{
+      if(saving.get()){notice(vi()?"Đang lưu":"Saving");return;}
+      boolean on=active==null||active.stopped;
+      prefs.edit().putBoolean("live",on).apply();restart();
+      if(on)notice(vi()?"Tắt Top Shot gốc. Giữ nút Live để cài đặt.":"Disable stock Top Shot. Hold Live for settings.");
+     });
+     button.setOnLongClickListener(v->{menu(a);return true;});
+     FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,dp(38),Gravity.END|Gravity.CENTER_VERTICAL);
+     lp.setMarginEnd(dp(6));lp.bottomMargin=dp(90);a.addContentView(button,lp);
+     restart();
+    }catch(Exception ex){Log.e(TAG,"UI",ex);}
+   });
+  }catch(Exception ex){Log.e(TAG,"resume",ex);}
+ }
+ static int dp(int n){return Math.round(app.getResources().getDisplayMetrics().density*n);}
+ static void restart(){
+  Recorder prior=active;active=null;if(prior!=null)prior.stop();
+  if(button==null||owner==null)return;
+  if(!prefs.getBoolean("live",false)){button.setText(vi()?"Live • Tắt":"Live • Off");return;}
+  button.setText(vi()?"Live • Đang đệm":"Live • Buffering");
+  try{active=new Recorder(app,prefs);}catch(Exception e){Log.e(TAG,"start",e);button.setText("Live • Error");}
+ }
+ public static void pause(Activity a){
+  if(owner!=a)return;
+  owner=null;Recorder r=active;active=null;
+  if(r!=null)r.stop();
+  if(button!=null&&button.getParent() instanceof ViewGroup)((ViewGroup)button.getParent()).removeView(button);
+  button=null;
+ }
+ static Spinner option(LinearLayout box,String label,String[] choices,int selected){
+  TextView title=new TextView(box.getContext());title.setText(label);box.addView(title);
+  Spinner s=new Spinner(box.getContext());ArrayAdapter<String> adapter=new ArrayAdapter<>(box.getContext(),android.R.layout.simple_spinner_dropdown_item,choices);
+  s.setAdapter(adapter);s.setSelection(Math.max(0,Math.min(selected,choices.length-1)));box.addView(s);return s;
+ }
+ static void menu(Activity a){
+  LinearLayout box=new LinearLayout(a);box.setOrientation(LinearLayout.VERTICAL);box.setPadding(dp(20),dp(6),dp(20),dp(10));
+  ScrollView scroll=new ScrollView(a);scroll.addView(box);
+  String[] times=new String[11];for(int i=0;i<11;i++)times[i]=(i/2f)+" s";
+  LinearLayout row=new LinearLayout(a);box.addView(row);
+  Spinner pre=option(box,vi()?"Trước khi chụp":"Pre-roll",times,prefs.getInt("pre",3));
+  Spinner post=option(box,vi()?"Sau khi chụp":"Post-roll",times,prefs.getInt("post",3));
+  for(int n:new int[]{3,2,5}){
+   Button b=new Button(a);b.setText(n+" s");row.addView(b);
+   b.setOnClickListener(v->{pre.setSelection(n);post.setSelection(n);});
+  }
+  int h=prefs.getInt("height",720),f=prefs.getInt("fps",30);
+  Spinner res=option(box,vi()?"Độ phân giải tối đa":"Maximum resolution",new String[]{"480p","720p","1080p"},h==480?0:h==720?1:2);
+  Spinner fps=option(box,vi()?"FPS tối đa":"Maximum FPS",new String[]{"15","24","30"},f==15?0:f==24?1:2);
+  Spinner bits=option(box,"AVC • Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
+  CheckBox mic=new CheckBox(a);mic.setText(vi()?"Thu âm khi Live bật":"Record audio while Live is on");mic.setChecked(prefs.getBoolean("mic",false));box.addView(mic);
+  new AlertDialog.Builder(a).setTitle("Live Photo").setView(scroll).setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,(d,i)->{
+   int l=pre.getSelectedItemPosition(),r=post.getSelectedItemPosition();
+   if(l+r==0){notice(vi()?"Chọn thời lượng lớn hơn 0":"Select a positive duration");return;}
+   if(saving.get()){notice(vi()?"Đang lưu, chưa áp dụng":"Saving, settings unchanged");return;}
+   boolean audio=mic.isChecked();
+   prefs.edit().putInt("pre",l).putInt("post",r).putInt("height",new int[]{480,720,1080}[res.getSelectedItemPosition()])
+     .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("mic",audio).apply();
+   if(audio&&a.checkSelfPermission("android.permission.RECORD_AUDIO")!=0){
+    a.requestPermissions(new String[]{"android.permission.RECORD_AUDIO"},4718);
+    notice(vi()?"Nếu thiếu quyền, clip sẽ không có tiếng":"No permission means silent video");
+   }
+   restart();
+  }).show();
+ }
+ public static void image(Image i){
+  Recorder r=active;if(r==null||r.stopped)return;
+  try{r.offer(i);}catch(Exception e){Log.w(TAG,"frame",e);}
+ }
+ public static void click(){Recorder r=active;if(r!=null&&!r.stopped)r.shot();}
+ public static void capture(CameraCaptureSession s,CaptureRequest req,long ns){
+  Recorder r=active;if(r==null||r.stopped)return;
+  try{
+   String id=s.getDevice().getId();
+   if(r.camera==null)r.camera=id;
+   else if(!id.equals(r.camera)){r.stop();main.post(()->{if(active==r)restart();});return;}
+   Integer intent=req.get(CaptureRequest.CONTROL_CAPTURE_INTENT);
+   if(intent!=null&&intent==CaptureRequest.CONTROL_CAPTURE_INTENT_STILL_CAPTURE)r.sensor(ns/1000);
+  }catch(Exception e){Log.w(TAG,"capture",e);}
+ }
+ static long timestamp(String name){
+  try{return new SimpleDateFormat("'IMG_'yyyyMMdd_HHmmss_SSS",Locale.US).parse(name).getTime();}
+  catch(Exception ignored){return System.currentTimeMillis();}
+ }
+ static String filename(long time,boolean live){
+  return "IMG_"+new SimpleDateFormat("yyyyMMdd_HHmmss_SSS",Locale.US).format(new Date(time))+(live?".MP.jpg":".jpg");
+ }
+ static String write(String name,Uri uri,File file){
+  if(name==null||!name.matches("IMG_[0-9]{8}_[0-9]{6}_[0-9]{3}(?:\\.MP|\\.MV)?\\.jpg")||app==null)return name;
+  Recorder r=active;
+  boolean tagged=name.endsWith(".MP.jpg")||name.endsWith(".MV.jpg");
+  if((r==null||r.stopped)&&!tagged)return name;
+  if(Looper.myLooper()==Looper.getMainLooper()||!saving.compareAndSet(false,true))return name;
+  try{
+   long wall=timestamp(name);
+   Recorder.Shot shot=r==null||r.stopped?null:r.take(wall);
+   if(shot==null&&!tagged)return name;
+   ContentResolver cr=app.getContentResolver();
+   if(uri!=null){
+    if(!"media".equals(uri.getAuthority()))return name;
+    try(Cursor cur=cr.query(uri,new String[]{"is_pending","owner_package_name"},null,null,null)){
+     if(cur==null||!cur.moveToFirst()||cur.getInt(0)!=1||!app.getPackageName().equals(cur.getString(1)))return name;
+    }
+   }
+   byte[] b;
+   try(InputStream in=uri==null?new FileInputStream(file):cr.openInputStream(uri)){
+    ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] block=new byte[65536];int n;
+    while((n=in.read(block))>0){if(out.size()+n>32000000)return name;out.write(block,0,n);}b=out.toByteArray();
+   }
+   Photo.J j=new Photo.J(b);
+   boolean valid=false;
+   if(j.end<b.length){
+    for(int i=j.end;i+20<b.length;i++)if(Photo.at(b,i,"hdlr")&&Photo.at(b,i+12,"vide")){valid=true;break;}
+    if(valid&&shot==null)return name;
+   }
+   byte[] result=null;boolean live=false;
+   if(shot!=null){
+    try{result=mux.submit(()->r.finish(b,shot)).get(8,TimeUnit.SECONDS);live=true;}
+    catch(Exception error){Log.w(TAG,"still",error);notice(vi()?"Thiếu video, giữ ảnh tĩnh":"No usable video, saved still");}
+   }
+   if(!live){
+    if(valid||!tagged)return name;
+    result=Photo.join(b,new byte[0],0);
+   }
+   String finalName=filename(wall,live);
+   if(file!=null){
+    File temp=File.createTempFile(".live",".part",file.getParentFile());
+    try{
+     try(FileOutputStream out=new FileOutputStream(temp)){out.write(result);out.getFD().sync();}
+     Files.move(temp.toPath(),file.toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+    }finally{temp.delete();}
+   }else{
+    try(ParcelFileDescriptor fd=cr.openFileDescriptor(uri,"rw");FileOutputStream out=new ParcelFileDescriptor.AutoCloseOutputStream(fd)){
+     FileChannel ch=out.getChannel();
+     if(ch.size()!=b.length)return name;
+     try{put(ch,result);}catch(IOException ex){put(ch,b);throw ex;}
+    }
+   }
+   Log.i(TAG,"published live="+live+" bytes="+result.length);
+   return finalName;
+  }catch(Exception e){Log.e(TAG,"publish",e);return name;}
+  finally{saving.set(false);}
+ }
+ static void put(FileChannel ch,byte[] data)throws IOException{
+  ch.position(0);ByteBuffer src=ByteBuffer.wrap(data);
+  while(src.hasRemaining())if(ch.write(src)<=0)throw new EOFException();
+  ch.truncate(data.length);ch.force(true);
+ }
+ public static String publish(Uri uri,String name){return write(name,uri,null);}
+ public static File file(File src,File dst){
+  if(dst==null||src==null||dst.exists())return dst;
+  String name=write(dst.getName(),null,src);
+  File renamed=new File(dst.getParentFile(),name);return renamed.exists()?dst:renamed;
+ }
+}
