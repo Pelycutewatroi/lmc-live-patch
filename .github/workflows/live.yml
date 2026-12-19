@@ -29,6 +29,7 @@ jobs:
           mkdir private
           bash work.sh >private/process.log 2>&1
       - name: Ký và xác minh
+        if: success() && hashFiles('java/Live.java') != ''
         env:
           SIGNER: ${{ secrets.SIGNER }}
           SIGNPASS: ${{ secrets.SIGNPASS }}

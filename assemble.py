@@ -37,7 +37,18 @@ with zipfile.ZipFile('base.apk') as src, zipfile.ZipFile('unsigned.apk','w') as 
         name=z.filename
         if re.fullmatch(r'META-INF/[^/]+\.(RSA|DSA|EC|SF|MF)',name,re.I): continue
         b=src.read(z)
-        if name=='AndroidManifest.xml': b=manifest(b)
+        if name=='AndroidManifest.xml' or name=='res/xml/shortcuts.xml' or (name.endswith('.xml') and old.encode('utf-16le') in b):
+            b=manifest(b)
+        elif name=='resources.arsc':
+            # Tên package nằm trong trường UTF-16 cố định của ResTable_package.
+            k=12
+            while k<len(b):
+                tag,hs,n=struct.unpack_from('<HHI',b,k)
+                assert n>=8
+                if tag==512 and b[k+12:k+268].decode('utf-16le').rstrip('\0')==old:
+                    b=b[:k+12]+new.encode('utf-16le').ljust(256,b'\0')+b[k+268:]
+                k+=n
+            assert old.encode('utf-16le') not in b
         elif name.startswith('lib/') or name.endswith('.dex') or name=='resources.arsc':
             if any(o.encode(enc) in b for o in (old,special+'ENGR18F1') for enc in ('utf8','utf-16le')):
                 print('Check package reference',name)

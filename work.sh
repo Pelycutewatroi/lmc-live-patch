@@ -1,6 +1,12 @@
 set -eo pipefail
 export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
 bash test.sh
+java -Xmx6g -jar apktool.jar d -r -f -o decoded base.apk
+python3 patch.py
+java -Xmx6g -jar apktool.jar b -j 4 decoded -o re.apk
+mkdir replace
+unzip -q re.apk classes.dex classes2.dex classes3.dex -d replace
+if [ ! -f java/Live.java ]; then exit 0; fi
 python3 assemble.py
 zipalign -f -P 16 4 unsigned.apk aligned.apk
 aapt dump badging aligned.apk > private/badging
