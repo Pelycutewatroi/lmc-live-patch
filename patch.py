@@ -22,3 +22,37 @@ s=p.read_text()
 s=s[:s.index('    const-string v12, "pref_date_key"')]+'    const-string v4, "yyyyMMdd_HHmmss_SSS"\n\n'+s[s.index('    invoke-direct {v2, v4, v3}, Ljava/text/SimpleDateFormat;'):]
 s=s[:s.index('    const-string v1, "prefix_key"')]+s[s.index('    const-string v1, "_PXL_"'):]
 p.write_text(s)
+
+# Apply preferences before the camera session chooses its streams.
+hook('smali/com/google/android/apps/camera/legacy/app/app/CameraApp',
+     'invoke-super {p0}, Lfip;->onCreate()V',
+     'invoke-static {p0}, Llive/Live;->init(Landroid/content/Context;)V')
+# This provider creates the Motion Photo input. The full-resolution still input is separate.
+replace('smali/gcp', '''new-instance v9, Llwp;
+
+    invoke-direct {v9, v5, v0}, Llwp;-><init>(ILlig;)V
+
+    invoke-interface {v1}, Llvp;->i()Llvs;
+
+    move-result-object v8''', '''invoke-interface {v1}, Llvp;->i()Llvs;
+
+    move-result-object v8
+
+    iget-object v9, v8, Llvs;->a:Ljava/lang/String;
+    iget v10, v0, Llig;->a:I
+    iget v11, v0, Llig;->b:I
+    invoke-static {v9, v5, v10, v11}, Llive/Live;->motionSize(Ljava/lang/String;III)Landroid/util/Size;
+    move-result-object v9
+    if-eqz v9, :live_keep_size
+    invoke-virtual {v9}, Landroid/util/Size;->getWidth()I
+    move-result v10
+    invoke-virtual {v9}, Landroid/util/Size;->getHeight()I
+    move-result v11
+    invoke-static {v10, v11}, Llig;->h(II)Llig;
+    move-result-object v0
+    :live_keep_size
+    new-instance v9, Llwp;
+    invoke-direct {v9, v5, v0}, Llwp;-><init>(ILlig;)V''')
+hook('smali_classes2/lut',
+     '.method public final onCaptureCompleted(Landroid/hardware/camera2/CameraCaptureSession;Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/TotalCaptureResult;)V\n    .locals 4',
+     'invoke-static/range {p3 .. p3}, Llive/Live;->focus(Landroid/hardware/camera2/TotalCaptureResult;)V')

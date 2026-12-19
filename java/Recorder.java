@@ -1,6 +1,9 @@
 package live;
 import android.content.*;
 import android.media.*;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
+import android.util.Size;
 import android.os.*;
 import android.util.Log;
 import android.view.Surface;
@@ -15,11 +18,12 @@ final class Recorder {
  final Ring ring=new Ring(16*1024*1024);
  final ArrayBlockingQueue<Gl.Frame> pool=new ArrayBlockingQueue<>(3);
  final ArrayDeque<Shot> shots=new ArrayDeque<>();
- final HandlerThread worker=new HandlerThread("Live-AVC");
+ final HandlerThread worker=new HandlerThread("Live-Video");
  final Handler h;
  final Gl gl=new Gl();
  final int pre,post,size,rate,mbps;
- final boolean sound;
+ final boolean sound, preferAvc;
+ final long createdUs=now();
  volatile boolean stopped,mic,started;
  volatile MediaFormat videoFormat,audioFormat;
  volatile long offset=Long.MIN_VALUE,latest,first;
@@ -27,7 +31,10 @@ final class Recorder {
  MediaCodec video;
  Surface surface;
  int width,height,fps,dropped,srcW,srcH;
- long sync;
+ long sync,nextFrameUs,visibleAt,visiblePts;
+ int visibleFrames;
+ volatile double measuredFps;
+ String codecLabel="";
  String preset="";
  static final class Shot {
   long at,wall=System.currentTimeMillis();boolean sensor;
@@ -35,7 +42,7 @@ final class Recorder {
  }
  Recorder(Context c,SharedPreferences p){
   app=c;pre=p.getInt("pre",3)*500000;post=p.getInt("post",3)*500000;
-  size=p.getInt("height",720);rate=p.getInt("fps",30);mbps=p.getInt("mbps",0);sound=p.getBoolean("mic",false);
+  size=p.getInt("height",Live.DEFAULT_HEIGHT);preferAvc=p.getBoolean("avc",false);rate=p.getInt("fps",30);mbps=p.getInt("mbps",0);sound=p.getBoolean("mic",false);
   for(int i=0;i<3;i++)pool.add(new Gl.Frame());
   worker.start();h=new Handler(worker.getLooper());
   h.postDelayed(new Runnable(){public void run(){
@@ -93,16 +100,24 @@ final class Recorder {
   long t=now(),sensor=im.getTimestamp()/1000;
   if(sensor<=0)return;
   if(latest==0){
+   Size target=Live.motionInput;
+   if(target!=null&&hh<Math.min(size,target.getHeight())&&t-createdUs<1700000)return;
+   if(target==null&&hh<size&&t-createdUs<850000)return;
    srcW=w;srcH=hh;offset=t-sensor;first=t;
    Log.i(TAG,"YUV "+w+"x"+hh+" offset_us="+offset);
   }
   if(w!=srcW||hh!=srcH)return;
   long pts=sensor+offset;
   if(Math.abs(t-pts)>500000)return;
-  if(pts-latest<1000000/(fps==0?rate:fps)-1800)return;
+  if(pts<=latest||pts<nextFrameUs-1800)return;
   Gl.Frame f=pool.poll();
   if(f==null){dropped++;return;}
-  try{f.fill(im,pts);latest=pts;}
+  try{
+   f.fill(im,pts);
+   long interval=1000000/(fps==0?rate:fps);
+   nextFrameUs=Math.max(nextFrameUs+interval,pts+interval-3500);
+   latest=pts;
+  }
   catch(Exception e){pool.offer(f);error("YUV "+e.getClass().getSimpleName());return;}
   if(!h.post(()->{
    try{
@@ -117,42 +132,91 @@ final class Recorder {
     if(f.us-first>=pre&&videoFormat!=null&&ring.last>0&&readyAt==0){
      readyAt=f.us;ready();
     }
-   }catch(Exception ex){Log.e(TAG,"video",ex);error("AVC/EGL");}
+   }catch(Exception ex){Log.e(TAG,"video",ex);error("Codec/EGL");}
    finally{pool.offer(f);}
   }))pool.offer(f);
  }
  long readyAt;
- void ready(){status(this,(vi()?"Sẵn sàng ":"Ready ")+preset+(mic?" MIC":""));}
+ void ready(){
+  String timing=measuredFps>0?String.format(Locale.US," %.1f fps",measuredFps):"";
+  status(this,codecLabel+" "+height+"p"+timing+(height<size?" ↓"+size+"p":"")+(mic?" MIC":""));
+ }
+ private int afMode=-1, afState=-1, captureIntent=-1;
+ void focus(TotalCaptureResult result){
+  Integer mode=result.get(CaptureResult.CONTROL_AF_MODE);
+  Integer state=result.get(CaptureResult.CONTROL_AF_STATE);
+  Integer intent=result.get(CaptureResult.CONTROL_CAPTURE_INTENT);
+  if(mode==null||state==null||intent==null)return;
+  if(mode==afMode&&state==afState&&intent==captureIntent)return;
+  afMode=mode;afState=state;captureIntent=intent;
+  Log.d(TAG,"af mode="+mode+" state="+state+" intent="+intent);
+ }
  void open()throws Exception{
-  MediaCodecInfo info=null;
-  outer:for(MediaCodecInfo i:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
-   if(!i.isEncoder()||!i.isHardwareAccelerated())continue;
-   for(String type:i.getSupportedTypes())if(type.equals("video/avc")){
-    MediaCodecInfo.CodecCapabilities caps=i.getCapabilitiesForType(type);
-    boolean surfaceOk=false;
-    for(int fmt:caps.colorFormats)if(fmt==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)surfaceOk=true;
-    if(!surfaceOk)continue;
-    for(int sh:new int[]{1080,720,480,360}){
-     if(sh>size||sh>srcH)continue;
-     int sw=Math.round((float)srcW*sh/srcH/2)*2;
-     for(int r:new int[]{30,24,15})if(r<=rate&&caps.getVideoCapabilities().areSizeAndRateSupported(sw,sh,r)){
-      info=i;width=sw;height=sh;fps=r;break outer;
+  String[] types=preferAvc?new String[]{"video/avc"}:new String[]{"video/hevc","video/avc"};
+  MediaCodecInfo[] codecs=new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+  android.util.Size selected=new android.util.Size(srcW,srcH);
+  Exception lastFailure=null;
+  for(int sh:new int[]{1080,720,480,360}){
+   if(sh>size||sh>selected.getHeight())continue;
+   int sw=Math.round((float)selected.getWidth()*sh/selected.getHeight()/2)*2;
+   for(String mime:types){
+    for(MediaCodecInfo info:codecs){
+     if(!info.isEncoder()||!info.isHardwareAccelerated()||
+        !Arrays.asList(info.getSupportedTypes()).contains(mime))continue;
+     MediaCodecInfo.CodecCapabilities caps=info.getCapabilitiesForType(mime);
+     boolean surfaceOk=false;
+     for(int fmt:caps.colorFormats)if(fmt==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)surfaceOk=true;
+     if(!surfaceOk)continue;
+     for(int r:new int[]{30,24,15}){
+      if(r>rate||!caps.getVideoCapabilities().areSizeAndRateSupported(sw,sh,r))continue;
+      try{
+       startEncoder(info,mime,sw,sh,r,caps.getVideoCapabilities());
+      }catch(Exception e){
+       lastFailure=e;
+       Log.w(TAG,"codec startup failed "+info.getName()+" "+sw+"x"+sh+"@"+r,e);
+       if(surface!=null){surface.release();surface=null;}
+       if(video!=null){video.release();video=null;}
+       continue;
+      }
+      gl.open(surface,width,height);
+      started=true;
+      if(sound&&app.checkSelfPermission("android.permission.RECORD_AUDIO")==0&&!stopped)
+       new Thread(this::record,"Live-AAC").start();
+      return;
      }
     }
    }
   }
-  if(info==null)throw new IOException("AVC unsupported");
-  int bits=info.getCapabilitiesForType("video/avc").getVideoCapabilities().getBitrateRange().clamp((mbps==0?(height>720?8:height>480?4:2):mbps)*1000000);
-  MediaFormat fmt=MediaFormat.createVideoFormat("video/avc",width,height);
-  fmt.setInteger(MediaFormat.KEY_BIT_RATE,bits);fmt.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
-  fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
+  throw new IOException("No supported hardware video encoder",lastFailure);
+ }
+ void startEncoder(MediaCodecInfo info,String mime,int w,int h,int r,MediaCodecInfo.VideoCapabilities caps)throws IOException{
+  int bits=caps.getBitrateRange().clamp((mbps==0?(h>720?8:h>480?4:2):mbps)*1000000);
+  MediaFormat fmt=MediaFormat.createVideoFormat(mime,w,h);
+  fmt.setInteger(MediaFormat.KEY_BIT_RATE,bits);
+  fmt.setInteger(MediaFormat.KEY_FRAME_RATE,r);
+  fmt.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
+  fmt.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,1);
   fmt.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
   video=MediaCodec.createByCodecName(info.getName());
   video.configure(fmt,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
-  surface=video.createInputSurface();video.start();gl.open(surface,width,height);
-  started=true;preset=height+"p/"+fps;
-  Log.i(TAG,info.getName()+" "+preset+" bits="+bits);
-  if(sound&&app.checkSelfPermission("android.permission.RECORD_AUDIO")==0&&!stopped)new Thread(this::record,"Live-AAC").start();
+  surface=video.createInputSurface();
+  video.start();
+  width=w;height=h;fps=r;
+  codecLabel=mime.equals("video/hevc")?"HEVC":"AVC";
+  preset=codecLabel+" "+height+"p";
+  Log.i(TAG,info.getName()+" source="+srcW+"x"+srcH+" output="+w+"x"+h+" target_fps="+r+" bits="+bits);
+  if(!preferAvc&&mime.equals("video/avc"))notice(vi()?"HEVC không khả dụng ở kích thước này, dùng AVC":"HEVC unavailable at this size, using AVC");
+ }
+ void countFrame(long pts){
+  if(visibleFrames==0){visibleAt=pts;visiblePts=pts;}
+  if(pts<=visiblePts&&visibleFrames!=0)return;
+  visiblePts=pts;
+  visibleFrames++;
+  if(pts-visibleAt>=1500000){
+   measuredFps=(visibleFrames-1)*1000000.0/(pts-visibleAt);
+   visibleAt=pts;visibleFrames=1;
+   if(readyAt!=0&&!Live.saving.get())ready();
+  }
  }
  void drain(MediaCodec codec,boolean sound){
   MediaCodec.BufferInfo bi=new MediaCodec.BufferInfo();
@@ -166,6 +230,7 @@ final class Recorder {
      ByteBuffer b=codec.getOutputBuffer(k);
      byte[] bytes=new byte[bi.size];b.position(bi.offset);b.get(bytes);
      if(!ring.add(new Ring.Packet(bi.presentationTimeUs,bi.flags,bytes,sound)))dropped++;
+     else if(!sound)countFrame(bi.presentationTimeUs);
     }
    }finally{codec.releaseOutputBuffer(k,false);}
   }

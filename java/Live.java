@@ -8,6 +8,8 @@ import android.media.Image;
 import android.net.Uri;
 import android.os.*;
 import android.util.Log;
+import android.util.Size;
+import android.hardware.camera2.params.StreamConfigurationMap;
 import android.view.*;
 import android.widget.*;
 import java.io.*;
@@ -26,7 +28,49 @@ public final class Live {
  static volatile Activity owner;
  static volatile Context app;
  static Button button;
- static SharedPreferences prefs;
+ static volatile SharedPreferences prefs;
+ static volatile Size motionInput;
+ static volatile String motionCamera;
+ static final int DEFAULT_HEIGHT = 1080;
+
+ public static void init(Context context){
+  app=context.getApplicationContext();
+  prefs=app.getSharedPreferences("live_local_v1",0);
+ }
+
+ public static Size motionSize(String cameraId,int format,int width,int height){
+  SharedPreferences settings=prefs;
+  if(settings==null||!settings.getBoolean("live",false)||format!=android.graphics.ImageFormat.YUV_420_888)return null;
+  int limit=settings.getInt("height",DEFAULT_HEIGHT);
+  if(limit<=480)return null;
+  try{
+   CameraManager manager=app.getSystemService(CameraManager.class);
+   StreamConfigurationMap map=manager.getCameraCharacteristics(cameraId)
+     .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+   if(map==null)return null;
+   Size[] sizes=map.getOutputSizes(format);
+   if(sizes==null)return null;
+   Size best=null;
+   for(Size candidate:sizes){
+    int w=candidate.getWidth(),h=candidate.getHeight();
+    if(w>1920||h>limit||h<720||w<h||(w&1)!=0||(h&1)!=0)continue;
+    long duration=map.getOutputMinFrameDuration(format,candidate);
+    if(duration>66666667L)continue;
+    if(best==null||h>best.getHeight()||(h==best.getHeight()&&
+       Math.abs((long)w*height-(long)width*h)<Math.abs((long)best.getWidth()*height-(long)width*h)))best=candidate;
+   }
+   motionInput=best;
+   motionCamera=cameraId;
+   Log.i(TAG,"motion_input camera="+cameraId+" original="+width+"x"+height+" target="+limit+" selected="+best);
+   return best;
+  }catch(Exception ex){Log.w(TAG,"motion_input",ex);return null;}
+ }
+
+ public static void focus(TotalCaptureResult result){
+  Recorder recorder=active;
+  if(recorder==null||recorder.stopped)return;
+  recorder.focus(result);
+ }
  static final AtomicBoolean saving=new AtomicBoolean();
  static final ExecutorService mux=Executors.newSingleThreadExecutor(r->new Thread(r,"Live-Mux"));
  static long now(){return System.nanoTime()/1000;}
@@ -37,7 +81,7 @@ public final class Live {
   try{
    if(owner==a&&button!=null)return;
    if(owner!=null)pause(owner);
-   owner=a;app=a.getApplicationContext();prefs=app.getSharedPreferences("live_local_v1",0);
+   owner=a;init(a);
    a.getWindow().getDecorView().post(()->{
     if(owner!=a||a.isFinishing()||a.isDestroyed())return;
     try{
@@ -47,7 +91,7 @@ public final class Live {
       if(saving.get()){notice(vi()?"Đang lưu":"Saving");return;}
       boolean on=active==null||active.stopped;
       prefs.edit().putBoolean("live",on).apply();restart();
-      if(on)notice(vi()?"Tắt Top Shot gốc. Giữ nút Live để cài đặt.":"Disable stock Top Shot. Hold Live for settings.");
+      if(on)notice(vi()?"Mở lại camera nếu nguồn vẫn thấp. Giữ Live để cài đặt.":"Reopen camera if source size stays low. Hold Live for settings.");
      });
      button.setOnLongClickListener(v->{menu(a);return true;});
      FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,dp(38),Gravity.END|Gravity.CENTER_VERTICAL);
@@ -88,10 +132,11 @@ public final class Live {
    Button b=new Button(a);b.setText(n+" s");row.addView(b);
    b.setOnClickListener(v->{pre.setSelection(n);post.setSelection(n);});
   }
-  int h=prefs.getInt("height",720),f=prefs.getInt("fps",30);
+  int h=prefs.getInt("height",DEFAULT_HEIGHT),f=prefs.getInt("fps",30);
   Spinner res=option(box,vi()?"Độ phân giải tối đa":"Maximum resolution",new String[]{"480p","720p","1080p"},h==480?0:h==720?1:2);
   Spinner fps=option(box,vi()?"FPS tối đa":"Maximum FPS",new String[]{"15","24","30"},f==15?0:f==24?1:2);
-  Spinner bits=option(box,"AVC • Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
+  Spinner codec=option(box,vi()?"Mã hóa":"Codec",new String[]{"HEVC (H.265)","AVC (H.264)"},prefs.getBoolean("avc",false)?1:0);
+  Spinner bits=option(box,"Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
   CheckBox mic=new CheckBox(a);mic.setText(vi()?"Thu âm khi Live bật":"Record audio while Live is on");mic.setChecked(prefs.getBoolean("mic",false));box.addView(mic);
   new AlertDialog.Builder(a).setTitle("Live Photo").setView(scroll).setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,(d,i)->{
    int l=pre.getSelectedItemPosition(),r=post.getSelectedItemPosition();
@@ -99,12 +144,14 @@ public final class Live {
    if(saving.get()){notice(vi()?"Đang lưu, chưa áp dụng":"Saving, settings unchanged");return;}
    boolean audio=mic.isChecked();
    prefs.edit().putInt("pre",l).putInt("post",r).putInt("height",new int[]{480,720,1080}[res.getSelectedItemPosition()])
-     .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("mic",audio).apply();
+     .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("mic",audio).putBoolean("avc",codec.getSelectedItemPosition()==1).apply();
    if(audio&&a.checkSelfPermission("android.permission.RECORD_AUDIO")!=0){
     a.requestPermissions(new String[]{"android.permission.RECORD_AUDIO"},4718);
     notice(vi()?"Nếu thiếu quyền, clip sẽ không có tiếng":"No permission means silent video");
    }
    restart();
+   if(h!=prefs.getInt("height",DEFAULT_HEIGHT))notice(vi()?
+     "Mở lại camera để áp dụng kích thước nguồn mới":"Reopen camera to apply the new source size");
   }).show();
  }
  public static void image(Image i){

@@ -31,6 +31,26 @@ def manifest(data):
     struct.pack_into('<I',buf,12,len(buf)-8)
     buf.extend(data[8+size:])
     struct.pack_into('<I',buf,4,len(buf))
+    if any(v.encode(enc) in data for v in ('AndroidManifest.xml', 'versionCode') for enc in ('utf-8','utf-16le')):
+        # Change the typed versionCode on the manifest element, retaining its resource ID.
+        pos=8+struct.unpack_from('<I',buf,12)[0]
+        resource_ids=[]
+        while pos<len(buf):
+            kind,header,length=struct.unpack_from('<HHI',buf,pos)
+            assert length>=8 and pos+length<=len(buf)
+            if kind==0x0180:
+                resource_ids=list(struct.unpack_from('<'+'I'*((length-header)//4),buf,pos+header))
+            if kind==0x0102:
+                attr_start,attr_size,attr_count=struct.unpack_from('<HHH',buf,pos+24)
+                for j in range(attr_count):
+                    a=pos+16+attr_start+j*attr_size
+                    idx=struct.unpack_from('<I',buf,a+4)[0]
+                    if idx<len(resource_ids) and resource_ids[idx]==0x0101021b:
+                        assert struct.unpack_from('<I',buf,a+16)[0]==64764891
+                        struct.pack_into('<I',buf,a+16,64764892)
+                        return buf
+            pos+=length
+        raise ValueError('versionCode missing')
     return buf
 with zipfile.ZipFile('base.apk') as src, zipfile.ZipFile('unsigned.apk','w') as dst:
     for z in src.infolist():
