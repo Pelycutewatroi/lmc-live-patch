@@ -14,10 +14,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Lấy đúng bản R18F1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHRASE: ${{ secrets.INPUT_PHRASE }}
         run: |
-          curl -fsSL --retry 3 -A 'Mozilla/5.0' 'https://www.celsoazevedo.com/files/android/google-camera/dev-hasli/f/dl14/' > page
-          url=$(grep -oE 'https://[^"]+LMC8\.4_R18F1_Google_Lens.apk' page | head -1)
-          curl -fsSL --retry 3 -A 'Mozilla/5.0' "$url" > base.apk
+          asset=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[]|select(.draft and .tag_name=="sealed-input")|.assets[]|select(.name=="input.gpg")|.id')
+          test -n "$asset"
+          gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset" -H 'Accept: application/octet-stream' > input.gpg
+          printf '%s' "$PHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --decrypt input.gpg > base.apk
           echo '2e4dab4dbf54cbcc73426e1bcc620228f3b084c7ac537b0389f2232bbf40d30a  base.apk' | sha256sum -c
           curl -fsSL --retry 3 https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar > apktool.jar
       - name: Xử lý trong runner
