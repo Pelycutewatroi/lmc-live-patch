@@ -37,7 +37,7 @@ with zipfile.ZipFile('base.apk') as src, zipfile.ZipFile('unsigned.apk','w') as 
         name=z.filename
         if re.fullmatch(r'META-INF/[^/]+\.(RSA|DSA|EC|SF|MF)',name,re.I): continue
         b=src.read(z)
-        if name=='AndroidManifest.xml' or name=='res/xml/shortcuts.xml' or (name.endswith('.xml') and old.encode('utf-16le') in b):
+        if name=="AndroidManifest.xml" or (name.endswith(".xml") and (old.encode("utf-16le") in b or old.encode() in b)):
             b=manifest(b)
         elif name=='resources.arsc':
             # Tên package nằm trong trường UTF-16 cố định của ResTable_package.
