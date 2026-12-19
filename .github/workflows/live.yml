@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
 permissions:
-  contents: read
+  contents: write
 jobs:
   process:
     runs-on: ubuntu-24.04
@@ -19,7 +19,7 @@ jobs:
           PHRASE: ${{ secrets.INPUT_PHRASE }}
         run: |
           asset=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[]|select(.draft and .tag_name=="sealed-input")|.assets[]|select(.name=="input.gpg")|.id')
-          test -n "$asset"
+          test -n "$asset" || { echo "Missing draft"; exit 1; }
           gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset" -H 'Accept: application/octet-stream' > input.gpg
           printf '%s' "$PHRASE" | gpg --batch --pinentry-mode loopback --passphrase-fd 0 --decrypt input.gpg > base.apk
           echo '2e4dab4dbf54cbcc73426e1bcc620228f3b084c7ac537b0389f2232bbf40d30a  base.apk' | sha256sum -c
