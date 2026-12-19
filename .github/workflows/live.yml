@@ -28,6 +28,11 @@ jobs:
         run: |
           mkdir private
           bash work.sh >private/process.log 2>&1
+      - name: Ký và xác minh
+        env:
+          SIGNER: ${{ secrets.SIGNER }}
+          SIGNPASS: ${{ secrets.SIGNPASS }}
+        run: bash sign.sh >>private/process.log 2>&1
       - name: Mã hóa kết quả
         if: always()
         env:
