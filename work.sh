@@ -1,5 +1,6 @@
 set -eo pipefail
 export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+bash test.sh
 python3 assemble.py
 zipalign -f -P 16 4 unsigned.apk aligned.apk
 aapt dump badging aligned.apk > private/badging
