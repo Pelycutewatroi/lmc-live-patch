@@ -2,6 +2,8 @@ package live;
 import android.content.*;
 import android.media.*;
 import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.CameraCharacteristics;
+import android.graphics.BitmapFactory;
 import android.hardware.camera2.TotalCaptureResult;
 import android.util.Size;
 import android.os.*;
@@ -38,7 +40,9 @@ final class Recorder {
  String preset="";
  static final class Shot {
   long at,wall=System.currentTimeMillis();boolean sensor;
-  Shot(long t){at=t;}
+  final int deviceAngle=Live.angle;
+  final String cameraId;
+  Shot(long t,String camera){at=t;cameraId=camera;}
  }
  Recorder(Context c,SharedPreferences p){
   app=c;pre=p.getInt("pre",3)*500000;post=p.getInt("post",3)*500000;
@@ -72,7 +76,7 @@ final class Recorder {
  void shot(){
   synchronized(shots){
    if(shots.size()>=4)shots.removeFirst();
-   shots.add(new Shot(now()));
+   shots.add(new Shot(now(),camera));
   }
   status(this,vi()?"Đang chụp":"Capturing");
  }
@@ -114,8 +118,7 @@ final class Recorder {
   if(f==null){dropped++;return;}
   try{
    f.fill(im,pts);
-   long interval=1000000/(fps==0?rate:fps);
-   nextFrameUs=Math.max(nextFrameUs+interval,pts+interval-3500);
+   nextFrameUs=CapturePolicy.nextFrame(nextFrameUs,pts,fps==0?rate:fps);
    latest=pts;
   }
   catch(Exception e){pool.offer(f);error("YUV "+e.getClass().getSimpleName());return;}
@@ -141,8 +144,22 @@ final class Recorder {
   String timing=measuredFps>0?String.format(Locale.US," %.1f fps",measuredFps):"";
   status(this,codecLabel+" "+height+"p"+timing+(height<size?" ↓"+size+"p":"")+(mic?" MIC":""));
  }
+ private long cameraStart;
+ private int cameraIntervals;
  private int afMode=-1, afState=-1, captureIntent=-1;
  void focus(TotalCaptureResult result){
+  Long timestamp=result.get(CaptureResult.SENSOR_TIMESTAMP);
+  if(timestamp!=null){
+   if(cameraStart==0)cameraStart=timestamp;
+   else cameraIntervals++;
+   long elapsed=timestamp-cameraStart;
+   if(elapsed>=2000000000L){
+    Log.i(TAG,"camera_fps="+(cameraIntervals*1e9/elapsed)+" range="+result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
+      +" encoder_fps="+measuredFps+" pool_drops="+dropped);
+    cameraStart=timestamp;
+    cameraIntervals=0;
+   }
+  }
   Integer mode=result.get(CaptureResult.CONTROL_AF_MODE);
   Integer state=result.get(CaptureResult.CONTROL_AF_STATE);
   Integer intent=result.get(CaptureResult.CONTROL_CAPTURE_INTENT);
@@ -270,6 +287,26 @@ final class Recorder {
    if(!stopped)ready();
   }
  }
+ private int rotation(byte[] jpeg,Shot shot)throws IOException{
+  int exif=new android.media.ExifInterface(new ByteArrayInputStream(jpeg))
+     .getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION,1);
+  BitmapFactory.Options dimensions=new BitmapFactory.Options();
+  dimensions.inJustDecodeBounds=true;
+  BitmapFactory.decodeByteArray(jpeg,0,jpeg.length,dimensions);
+  int sensor=90;
+  boolean front=false;
+  try{
+   if(shot.cameraId!=null){
+    CameraCharacteristics info=Live.lens(shot.cameraId);
+    Integer degrees=info.get(CameraCharacteristics.SENSOR_ORIENTATION);
+    if(degrees!=null)sensor=degrees;
+    front=Integer.valueOf(CameraCharacteristics.LENS_FACING_FRONT).equals(info.get(CameraCharacteristics.LENS_FACING));
+   }
+  }catch(Exception ex){Log.w(TAG,"sensor orientation",ex);}
+  int degrees=CapturePolicy.rotation(exif,dimensions.outWidth,dimensions.outHeight,sensor,front,shot.deviceAngle);
+  Log.i(TAG,"orientation exif="+exif+" sensor="+sensor+" device="+shot.deviceAngle+" mp4="+degrees);
+  return degrees;
+ }
  byte[] finish(byte[] jpeg,Shot shot)throws Exception{
   if(Looper.myLooper()==Looper.getMainLooper())throw new IOException("UI thread");
   long deadline=now()+post+600000;
@@ -281,10 +318,10 @@ final class Recorder {
   Ring.Clip c=ring.cut(shot.at,pre,post);
   File tmp=File.createTempFile("live",".mp4",app.getCacheDir());
   try{
-   int orientation=new android.media.ExifInterface(new ByteArrayInputStream(jpeg)).getAttributeInt("Orientation",1);
+   int orientation=rotation(jpeg,shot);
    MediaMuxer mux=new MediaMuxer(tmp.toString(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
    try{
-    mux.setOrientationHint(orientation==6?90:orientation==8?270:orientation==3?180:0);
+    mux.setOrientationHint(orientation);
     int v=mux.addTrack(videoFormat),a=-1;
     if(audioFormat!=null)for(Ring.Packet p:c.packets)if(p.audio){a=mux.addTrack(audioFormat);break;}
     mux.start();MediaCodec.BufferInfo bi=new MediaCodec.BufferInfo();

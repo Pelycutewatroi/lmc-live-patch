@@ -3,6 +3,25 @@ import java.nio.file.*;
 import java.util.*;
 public class Test {
  public static void main(String[] args) throws Exception {
+   // Portrait JPEG pixels already rotated by LMC. EXIF says "normal".
+   assert CapturePolicy.rotation(1,3060,4080,90,false,0)==90;
+   assert CapturePolicy.rotation(1,3060,4080,90,false,180)==270;
+   assert CapturePolicy.rotation(1,4080,3060,90,false,270)==0;
+   assert CapturePolicy.rotation(1,4080,3060,90,false,90)==180;
+   assert CapturePolicy.rotation(1,4080,3060,90,false,0)==0;
+   assert CapturePolicy.rotation(1,3060,4080,270,true,0)==270;
+   assert CapturePolicy.rotation(6,4080,3060,90,false,180)==90;
+   assert CapturePolicy.rotation(8,4080,3060,90,false,0)==270;
+   assert CapturePolicy.rotation(3,4080,3060,90,false,0)==180;
+   assert CapturePolicy.smooth(true,true,1,1);
+   assert CapturePolicy.smooth(true,true,5,1);
+   assert !CapturePolicy.smooth(false,true,1,1);
+   assert !CapturePolicy.smooth(true,false,1,1);
+   assert !CapturePolicy.smooth(true,true,1,0);
+   assert !CapturePolicy.smooth(true,true,2,1);
+   assert !CapturePolicy.smooth(true,true,3,1);
+   testCadence();
+   System.out.println("Rotation, preview policy, frame cadence OK");
    Ring r=new Ring(2048);
    for(int i=0;i<151;i++)r.add(new Ring.Packet(i*40000L,i%12==0?1:0,new byte[8],false));
    Ring.Clip c=r.cut(3000000,1500000,1500000);
@@ -25,6 +44,19 @@ public class Test {
    try {Photo.join(new byte[8],v,0); throw new AssertionError();}catch(java.io.IOException ok){}
    testGain(b,v);
    System.out.println("Ring, PTS, GOP, JPEG, XMP, MPF OK");
+ }
+ static void testCadence(){
+   for(int fps:new int[]{30,24,15}){
+     long next=0;
+     int accepted=0;
+     for(int n=0;n<300;n++){
+       long pts=1000000+n*33333L;
+       if(pts<next-1800)continue;
+       accepted++;
+       next=CapturePolicy.nextFrame(next,pts,fps);
+     }
+     assert Math.abs(accepted-10*fps)<=1 : fps+" fps gave "+accepted;
+   }
  }
  static void testGain(byte[] b,byte[] v)throws Exception{
    String dir="<Container:Directory><rdf:Seq>"+Photo.item("image/jpeg","Primary",0)+Photo.item("image/jpeg","GainMap",b.length)+"</rdf:Seq></Container:Directory>";

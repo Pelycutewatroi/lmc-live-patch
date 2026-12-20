@@ -56,3 +56,33 @@ replace('smali/gcp', '''new-instance v9, Llwp;
 hook('smali_classes2/lut',
      '.method public final onCaptureCompleted(Landroid/hardware/camera2/CameraCaptureSession;Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/TotalCaptureResult;)V\n    .locals 4',
      'invoke-static/range {p3 .. p3}, Llive/Live;->focus(Landroid/hardware/camera2/TotalCaptureResult;)V')
+
+# Carry the real camera ID to the final builder, including session parameters.
+hook('smali_classes2/luz', '.field public final a:Landroid/hardware/camera2/CaptureRequest$Builder;',
+     '.field public liveCamera:Ljava/lang/String;')
+hook('smali_classes3/luw',
+     'invoke-direct {v0, p1}, Lluz;-><init>(Landroid/hardware/camera2/CaptureRequest$Builder;)V',
+     '''invoke-virtual {v1}, Landroid/hardware/camera2/CameraDevice;->getId()Ljava/lang/String;
+    move-result-object v2
+    iput-object v2, v0, Lluz;->liveCamera:Ljava/lang/String;''')
+
+# Only the Camera module. Keep video, night, portrait, single captures and bursts intact.
+hook('smali_classes2/lsf','invoke-virtual {p4}, Lluz;->a()Llzq;',
+     '''sget-object v1, Lcom/Helper;->sModeTo:Ljrl;
+    sget-object v2, Ljrl;->b:Ljrl;
+    if-ne v1, v2, :live_session_done
+    iget-object v1, p4, Lluz;->a:Landroid/hardware/camera2/CaptureRequest$Builder;
+    iget-object v2, p4, Lluz;->liveCamera:Ljava/lang/String;
+    const/4 v4, 0x1
+    invoke-static {v1, v2, v4}, Llive/Live;->preview(Landroid/hardware/camera2/CaptureRequest$Builder;Ljava/lang/String;Z)V
+    :live_session_done''',True)
+hook('smali_classes3/ltt','invoke-virtual {v3}, Lluz;->a()Llzq;',
+     '''if-eqz p4, :live_preview_done
+    sget-object v6, Lcom/Helper;->sModeTo:Ljrl;
+    sget-object v7, Ljrl;->b:Ljrl;
+    if-ne v6, v7, :live_preview_done
+    iget-object v6, v3, Lluz;->a:Landroid/hardware/camera2/CaptureRequest$Builder;
+    iget-object v7, v3, Lluz;->liveCamera:Ljava/lang/String;
+    const/4 v8, 0x0
+    invoke-static {v6, v7, v8}, Llive/Live;->preview(Landroid/hardware/camera2/CaptureRequest$Builder;Ljava/lang/String;Z)V
+    :live_preview_done''',True)

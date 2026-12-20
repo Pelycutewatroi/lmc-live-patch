@@ -9,6 +9,7 @@ import android.net.Uri;
 import android.os.*;
 import android.util.Log;
 import android.util.Size;
+import android.util.Range;
 import android.hardware.camera2.params.StreamConfigurationMap;
 import android.view.*;
 import android.widget.*;
@@ -30,7 +31,61 @@ public final class Live {
  static Button button;
  static volatile SharedPreferences prefs;
  static volatile Size motionInput;
- static volatile String motionCamera;
+ private static final Map<String,CameraCharacteristics> lenses = new ConcurrentHashMap<>();
+ private static OrientationEventListener rotationListener;
+ static volatile int angle;
+
+ static CameraCharacteristics lens(String id) throws CameraAccessException {
+  CameraCharacteristics info=lenses.get(id);
+  if(info==null){
+   info=app.getSystemService(CameraManager.class).getCameraCharacteristics(id);
+   lenses.put(id,info);
+  }
+  return info;
+ }
+
+ public static void preview(CaptureRequest.Builder request,String id,boolean session){
+  SharedPreferences settings=prefs;
+  if(settings==null||id==null)return;
+  try{
+   Integer intent=request.get(CaptureRequest.CONTROL_CAPTURE_INTENT);
+   Integer ae=request.get(CaptureRequest.CONTROL_AE_MODE);
+   if(intent==null||ae==null||!CapturePolicy.smooth(settings.getBoolean("live",false),
+      settings.getBoolean("smooth",true),intent,ae))return;
+   CameraCharacteristics info=lens(id);
+   if(session){
+    List<CaptureRequest.Key<?>> keys=info.getAvailableSessionKeys();
+    if(keys==null||!keys.contains(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE))return;
+   }
+   Range<Integer>[] ranges=info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+   if(ranges==null)return;
+   for(Range<Integer> range:ranges){
+    if(range.getLower()!=30||range.getUpper()!=30)continue;
+    Range<Integer> old=request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
+    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
+    if(!session){
+     // Use video cadence on preview surfaces, retaining LMC's targets and AF controls.
+     request.set(CaptureRequest.CONTROL_CAPTURE_INTENT,CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+    }
+    Log.d(TAG,"smooth camera="+id+" session="+session+" fps="+old+" -> "+range);
+    return;
+   }
+  }catch(Exception ex){Log.w(TAG,"preview",ex);}
+ }
+
+ private static void trackRotation(boolean enabled){
+  if(rotationListener!=null){
+   rotationListener.disable();
+   rotationListener=null;
+  }
+  if(!enabled)return;
+  rotationListener=new OrientationEventListener(app){
+   @Override public void onOrientationChanged(int value){
+    if(value!=ORIENTATION_UNKNOWN)angle=value;
+   }
+  };
+  if(rotationListener.canDetectOrientation())rotationListener.enable();
+ }
  static final int DEFAULT_HEIGHT = 1080;
 
  public static void init(Context context){
@@ -44,8 +99,7 @@ public final class Live {
   int limit=settings.getInt("height",DEFAULT_HEIGHT);
   if(limit<=480)return null;
   try{
-   CameraManager manager=app.getSystemService(CameraManager.class);
-   StreamConfigurationMap map=manager.getCameraCharacteristics(cameraId)
+   StreamConfigurationMap map=lens(cameraId)
      .get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
    if(map==null)return null;
    Size[] sizes=map.getOutputSizes(format);
@@ -60,7 +114,6 @@ public final class Live {
        Math.abs((long)w*height-(long)width*h)<Math.abs((long)best.getWidth()*height-(long)width*h)))best=candidate;
    }
    motionInput=best;
-   motionCamera=cameraId;
    Log.i(TAG,"motion_input camera="+cameraId+" original="+width+"x"+height+" target="+limit+" selected="+best);
    return best;
   }catch(Exception ex){Log.w(TAG,"motion_input",ex);return null;}
@@ -91,7 +144,7 @@ public final class Live {
       if(saving.get()){notice(vi()?"Đang lưu":"Saving");return;}
       boolean on=active==null||active.stopped;
       prefs.edit().putBoolean("live",on).apply();restart();
-      if(on)notice(vi()?"Mở lại camera nếu nguồn vẫn thấp. Giữ Live để cài đặt.":"Reopen camera if source size stays low. Hold Live for settings.");
+      notice(vi()?"Mở lại camera để áp dụng preview. Giữ Live để cài đặt.":"Reopen camera to apply preview settings. Hold Live for settings.");
      });
      button.setOnLongClickListener(v->{menu(a);return true;});
      FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,dp(38),Gravity.END|Gravity.CENTER_VERTICAL);
@@ -103,14 +156,16 @@ public final class Live {
  }
  static int dp(int n){return Math.round(app.getResources().getDisplayMetrics().density*n);}
  static void restart(){
+  trackRotation(false);
   Recorder prior=active;active=null;if(prior!=null)prior.stop();
   if(button==null||owner==null)return;
   if(!prefs.getBoolean("live",false)){button.setText(vi()?"Live • Tắt":"Live • Off");return;}
   button.setText(vi()?"Live • Đang đệm":"Live • Buffering");
-  try{active=new Recorder(app,prefs);}catch(Exception e){Log.e(TAG,"start",e);button.setText("Live • Error");}
+  try{active=new Recorder(app,prefs);trackRotation(true);}catch(Exception e){Log.e(TAG,"start",e);button.setText("Live • Error");}
  }
  public static void pause(Activity a){
   if(owner!=a)return;
+  trackRotation(false);
   owner=null;Recorder r=active;active=null;
   if(r!=null)r.stop();
   if(button!=null&&button.getParent() instanceof ViewGroup)((ViewGroup)button.getParent()).removeView(button);
@@ -137,6 +192,11 @@ public final class Live {
   Spinner fps=option(box,vi()?"FPS tối đa":"Maximum FPS",new String[]{"15","24","30"},f==15?0:f==24?1:2);
   Spinner codec=option(box,vi()?"Mã hóa":"Codec",new String[]{"HEVC (H.265)","AVC (H.264)"},prefs.getBoolean("avc",false)?1:0);
   Spinner bits=option(box,"Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
+  boolean smoothBefore=prefs.getBoolean("smooth",true);
+  CheckBox smooth=new CheckBox(a);
+  smooth.setText(vi()?"Ưu tiên preview mượt khi bật Live (30 fps)":"Smooth preview with Live (30 fps)");
+  smooth.setChecked(smoothBefore);
+  box.addView(smooth);
   CheckBox mic=new CheckBox(a);mic.setText(vi()?"Thu âm khi Live bật":"Record audio while Live is on");mic.setChecked(prefs.getBoolean("mic",false));box.addView(mic);
   new AlertDialog.Builder(a).setTitle("Live Photo").setView(scroll).setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,(d,i)->{
    int l=pre.getSelectedItemPosition(),r=post.getSelectedItemPosition();
@@ -144,14 +204,14 @@ public final class Live {
    if(saving.get()){notice(vi()?"Đang lưu, chưa áp dụng":"Saving, settings unchanged");return;}
    boolean audio=mic.isChecked();
    prefs.edit().putInt("pre",l).putInt("post",r).putInt("height",new int[]{480,720,1080}[res.getSelectedItemPosition()])
-     .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("mic",audio).putBoolean("avc",codec.getSelectedItemPosition()==1).apply();
+     .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("smooth",smooth.isChecked()).putBoolean("mic",audio).putBoolean("avc",codec.getSelectedItemPosition()==1).apply();
    if(audio&&a.checkSelfPermission("android.permission.RECORD_AUDIO")!=0){
     a.requestPermissions(new String[]{"android.permission.RECORD_AUDIO"},4718);
     notice(vi()?"Nếu thiếu quyền, clip sẽ không có tiếng":"No permission means silent video");
    }
    restart();
-   if(h!=prefs.getInt("height",DEFAULT_HEIGHT))notice(vi()?
-     "Mở lại camera để áp dụng kích thước nguồn mới":"Reopen camera to apply the new source size");
+   if(smoothBefore!=smooth.isChecked()||h!=prefs.getInt("height",DEFAULT_HEIGHT))notice(vi()?
+     "Mở lại camera để áp dụng cài đặt preview":"Reopen camera to apply preview settings");
   }).show();
  }
  public static void image(Image i){
