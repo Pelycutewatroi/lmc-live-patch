@@ -27,7 +27,15 @@ hook('smali_classes2/com/Helper','sput-object p0, Lcom/Helper;->sModeTo:Ljrl;',
     :live_other_mode
     const/4 v0, 0x0
     :live_mode
-    sput-boolean v0, Llive/Live;->photoMode:Z''')
+    sput-boolean v0, Llive/Live;->photoMode:Z
+    sget-object v0, Ljrl;->c:Ljrl;
+    if-ne p0, v0, :live_not_video
+    const/4 v0, 0x1
+    goto :live_check_video
+    :live_not_video
+    const/4 v0, 0x0
+    :live_check_video
+    invoke-static {v0}, Llive/Live;->videoMode(Z)V''')
 hook('smali_classes2/mby','invoke-static {v4}, Landroid/content/ContentProviderOperation;->newUpdate(Landroid/net/Uri;)Landroid/content/ContentProviderOperation$Builder;','invoke-static {v4, v7}, Llive/Live;->publish(Landroid/net/Uri;Ljava/lang/String;)Ljava/lang/String;\n\n    move-result-object v7',True)
 hook('smali_classes2/mbv','invoke-virtual {v7, v9}, Ljava/io/File;->renameTo(Ljava/io/File;)Z','invoke-static {v7, v9}, Llive/Live;->file(Ljava/io/File;Ljava/io/File;)Ljava/io/File;\n\n    move-result-object v9',True)
 p=root/'smali_classes3/ikv.smali'
@@ -161,3 +169,60 @@ assert processor.count('->liveRepeating(')==1
 assert processor.index('if-eqz p4, :live_original_builder')<processor.index('->liveRepeating(')<processor.index('->addTarget(')
 assert processor.index('->addTarget(')<processor.index('Llive/Live;->preview(')<processor.index('Lluz;->a()Llzq;')
 print('Video template reference, session and repeating hooks OK')
+
+# Only the standard repeating path can carry this plan. All surfaces are still
+# registered and LMC's normal single and burst capture APIs are unchanged.
+for owner in ('luz','luy'):
+ hook('smali_classes2/'+owner,'# instance fields','.field public livePlan:Llive/Preview;')
+hook('smali_classes2/ltn',
+     '''invoke-static {v0, p1}, Lltn;->livePreview(Llzp;I)Lluz;
+    move-result-object v0''',
+     '''iget-boolean p1, v0, Lluz;->liveRecord:Z
+    if-eqz p1, :live_no_plan
+    new-instance p1, Llive/Preview;
+    invoke-direct {p1}, Llive/Preview;-><init>()V
+    iput-object p1, v0, Lluz;->livePlan:Llive/Preview;
+    :live_no_plan''')
+
+# v7 is the same Llui that provided the validated Surface v8. Llnz.e is
+# imageFormat, independent of lens, stream ID, dimensions or target order.
+hook('smali_classes3/ltt',
+     'invoke-interface {v9, v8, v7}, Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;',
+     '''iget-object v9, v3, Lluz;->livePlan:Llive/Preview;
+    if-eqz v9, :live_next_target
+    check-cast v7, Llui;
+    iget-object v10, v7, Llui;->h:Llnz;
+    if-eqz v10, :live_next_target
+    iget v10, v10, Llnz;->e:I
+    invoke-virtual {v9, v8, v10}, Llive/Preview;->target(Landroid/view/Surface;I)V
+    :live_next_target''')
+hook('smali_classes2/luz',
+     'invoke-direct {v0, v1}, Lluy;-><init>(Landroid/hardware/camera2/CaptureRequest;)V',
+     '''iget-object v1, p0, Lluz;->livePlan:Llive/Preview;
+    if-eqz v1, :live_full_only
+    iput-object v1, v0, Lluy;->livePlan:Llive/Preview;
+    iget-object p0, p0, Lluz;->a:Landroid/hardware/camera2/CaptureRequest$Builder;
+    invoke-virtual {v1, p0}, Llive/Preview;->prepare(Landroid/hardware/camera2/CaptureRequest$Builder;)V
+    :live_full_only''')
+driver='smali_classes2/luu'
+header='.method public final g(Llzq;Llts;Landroid/os/Handler;)I'
+before=(root/(driver+'.smali')).read_text().split(header)[0]
+replace(driver,header+'\n    .locals 2',header+'''
+    .locals 3
+
+    const/4 v2, 0x0
+    instance-of v0, p1, Lluy;
+    if-eqz v0, :live_submit
+    move-object v0, p1
+    check-cast v0, Lluy;
+    iget-object v2, v0, Lluy;->livePlan:Llive/Preview;
+    :live_submit''')
+signature='(Landroid/hardware/camera2/CaptureRequest;Landroid/hardware/camera2/CameraCaptureSession$CaptureCallback;Landroid/os/Handler;)I'
+replace(driver,'invoke-virtual {v0, p1, v1, p3}, Landroid/hardware/camera2/CameraCaptureSession;->setRepeatingRequest'+signature,
+        'invoke-static {v2, v0, p1, v1, p3}, Llive/Preview;->submit(Llive/Preview;Landroid/hardware/camera2/CameraCaptureSession;'+signature[1:])
+after=(root/(driver+'.smali')).read_text().split(header)[0]
+assert before==after and '->captureBurst(' in after and '->capture(' in after
+assert '->getTag()' in (root/'smali_classes2/luy.smali').read_text()
+assert '->b()Ljava/lang/Object;' in processor.split('.method public static b(Llzq;)')[1].split('.end method')[0]
+assert '", imageFormat="' in (root/'smali_classes2/lnz.smali').read_text()
+print('RAW plan on repeating only, original single and burst capture OK')

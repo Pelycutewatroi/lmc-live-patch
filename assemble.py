@@ -47,7 +47,7 @@ def manifest(data):
                     idx=struct.unpack_from('<I',buf,a+4)[0]
                     if idx<len(resource_ids) and resource_ids[idx]==0x0101021b:
                         assert struct.unpack_from('<I',buf,a+16)[0]==64764891
-                        struct.pack_into('<I',buf,a+16,64764894)
+                        struct.pack_into('<I',buf,a+16,64764895)
                         return buf
             pos+=length
         raise ValueError('versionCode missing')

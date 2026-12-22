@@ -194,10 +194,28 @@ public final class Live {
   restart();
  }
 
+ private static volatile boolean inVideo;
+ public static void videoMode(boolean video){
+  if(inVideo==video)return;
+  inVideo=video;
+  main.post(()->{
+   if(owner==null||button==null||video!=inVideo)return;
+   // Keep an in-progress save alive when changing modes.
+   Recorder r=active;
+   if(video&&(saving.get()||(r!=null&&r.hasPendingShot()))){
+    button.setVisibility(View.GONE);
+    return;
+   }
+   restart();
+  });
+ }
+
  static void restart(){
   trackRotation(false);
   Recorder prior=active;active=null;if(prior!=null)prior.stop();
   if(button==null||owner==null)return;
+  button.setVisibility(inVideo?View.GONE:View.VISIBLE);
+  if(inVideo)return;
   if(!prefs.getBoolean("live",false)){button.setText(vi()?"Live • Tắt":"Live • Off");return;}
   button.setText(vi()?"Live • Đang đệm":"Live • Buffering");
   try{active=new Recorder(app,prefs);trackRotation(true);}catch(Exception e){Log.e(TAG,"start",e);button.setText("Live • Error");}
@@ -233,7 +251,7 @@ public final class Live {
   Spinner bits=option(box,"Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
   boolean smoothBefore=prefs.getBoolean("smooth",true);
   CheckBox smooth=new CheckBox(a);
-  smooth.setText(vi()?"Ưu tiên preview mượt khi bật Live (dùng mẫu Video)":"Smooth preview with Live (Video template)");
+  smooth.setText(vi()?"Ưu tiên preview mượt khi bật Live (giảm tần suất RAW)":"Smooth preview with Live (lower RAW cadence)");
   smooth.setChecked(smoothBefore);
   box.addView(smooth);
   CheckBox mic=new CheckBox(a);mic.setText(vi()?"Thu âm khi Live bật":"Record audio while Live is on");mic.setChecked(prefs.getBoolean("mic",false));box.addView(mic);
