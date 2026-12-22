@@ -25,10 +25,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class Live {
  static final String TAG="LMC-Live";
  static final Handler main=new Handler(Looper.getMainLooper());
+ public static volatile boolean photoMode;
  static volatile Recorder active;
  static volatile Activity owner;
  static volatile Context app;
  static Button button;
+ private static boolean reopenAfterPermission;
  static volatile SharedPreferences prefs;
  static volatile Size motionInput;
  private static final Map<String,CameraCharacteristics> lenses = new ConcurrentHashMap<>();
@@ -44,32 +46,36 @@ public final class Live {
   return info;
  }
 
- public static void preview(CaptureRequest.Builder request,String id,boolean session){
+ public static int previewTemplate(int original){
   SharedPreferences settings=prefs;
-  if(settings==null||id==null)return;
+  if(settings==null)return original;
+  return CapturePolicy.previewTemplate(settings.getBoolean("live",false),
+      settings.getBoolean("smooth",true),original);
+ }
+
+ // Invoked only for builders that were successfully created from TEMPLATE_RECORD.
+ public static void preview(CaptureRequest.Builder request,String id,boolean session){
+  if(id==null)return;
   try{
-   Integer intent=request.get(CaptureRequest.CONTROL_CAPTURE_INTENT);
-   Integer ae=request.get(CaptureRequest.CONTROL_AE_MODE);
-   if(intent==null||ae==null||!CapturePolicy.smooth(settings.getBoolean("live",false),
-      settings.getBoolean("smooth",true),intent,ae))return;
    CameraCharacteristics info=lens(id);
    if(session){
     List<CaptureRequest.Key<?>> keys=info.getAvailableSessionKeys();
     if(keys==null||!keys.contains(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE))return;
+   }else{
+    request.set(CaptureRequest.CONTROL_CAPTURE_INTENT,CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
    }
+   Integer ae=request.get(CaptureRequest.CONTROL_AE_MODE);
    Range<Integer>[] ranges=info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-   if(ranges==null)return;
-   for(Range<Integer> range:ranges){
-    if(range.getLower()!=30||range.getUpper()!=30)continue;
-    Range<Integer> old=request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE);
-    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
-    if(!session){
-     // Use video cadence on preview surfaces, retaining LMC's targets and AF controls.
-     request.set(CaptureRequest.CONTROL_CAPTURE_INTENT,CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
+   if(ae!=null&&ae!=CaptureRequest.CONTROL_AE_MODE_OFF&&ranges!=null){
+    for(Range<Integer> range:ranges){
+     if(range.getLower()==30&&range.getUpper()==30){
+      request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
+      break;
+     }
     }
-    Log.d(TAG,"smooth camera="+id+" session="+session+" fps="+old+" -> "+range);
-    return;
    }
+   Log.i(TAG,"smooth camera="+id+" template=RECORD session="+session+
+       " fps="+request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE));
   }catch(Exception ex){Log.w(TAG,"preview",ex);}
  }
 
@@ -105,13 +111,19 @@ public final class Live {
    Size[] sizes=map.getOutputSizes(format);
    if(sizes==null)return null;
    Size best=null;
+   long bestDuration=0;
+   boolean smooth=settings.getBoolean("smooth",true)&&photoMode;
    for(Size candidate:sizes){
     int w=candidate.getWidth(),h=candidate.getHeight();
     if(w>1920||h>limit||h<720||w<h||(w&1)!=0||(h&1)!=0)continue;
     long duration=map.getOutputMinFrameDuration(format,candidate);
     if(duration>66666667L)continue;
-    if(best==null||h>best.getHeight()||(h==best.getHeight()&&
-       Math.abs((long)w*height-(long)width*h)<Math.abs((long)best.getWidth()*height-(long)width*h)))best=candidate;
+    boolean closer=best!=null&&Math.abs((long)w*height-(long)width*h)
+        <Math.abs((long)best.getWidth()*height-(long)width*h);
+    if(best==null||CapturePolicy.preferStream(h,duration,best.getHeight(),bestDuration,smooth,closer)){
+     best=candidate;
+     bestDuration=duration;
+    }
    }
    motionInput=best;
    Log.i(TAG,"motion_input camera="+cameraId+" original="+width+"x"+height+" target="+limit+" selected="+best);
@@ -141,20 +153,47 @@ public final class Live {
      button=new Button(a);button.setAllCaps(false);button.setTextSize(11);button.setTextColor(Color.WHITE);
      button.setBackgroundColor(0x99000000);button.setPadding(dp(9),0,dp(9),0);
      button.setOnClickListener(v->{
-      if(saving.get()){notice(vi()?"Đang lưu":"Saving");return;}
+      if(busy())return;
       boolean on=active==null||active.stopped;
-      prefs.edit().putBoolean("live",on).apply();restart();
-      notice(vi()?"Mở lại camera để áp dụng preview. Giữ Live để cài đặt.":"Reopen camera to apply preview settings. Hold Live for settings.");
+      boolean changed=prefs.getBoolean("live",false)!=on;
+      prefs.edit().putBoolean("live",on).apply();
+      applySettings(a,changed&&prefs.getBoolean("smooth",true));
      });
      button.setOnLongClickListener(v->{menu(a);return true;});
      FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(-2,dp(38),Gravity.END|Gravity.CENTER_VERTICAL);
      lp.setMarginEnd(dp(6));lp.bottomMargin=dp(90);a.addContentView(button,lp);
-     restart();
+     boolean reopen=reopenAfterPermission;
+     reopenAfterPermission=false;
+     applySettings(a,reopen);
     }catch(Exception ex){Log.e(TAG,"UI",ex);}
    });
   }catch(Exception ex){Log.e(TAG,"resume",ex);}
  }
  static int dp(int n){return Math.round(app.getResources().getDisplayMetrics().density*n);}
+ static boolean busy(){
+  Recorder recorder=active;
+  if(saving.get()||(recorder!=null&&recorder.hasPendingShot())){
+   notice(vi()?"Đang lưu ảnh":"Saving photo");
+   return true;
+  }
+  return false;
+ }
+
+ static void applySettings(Activity activity,boolean rebuild){
+  if(rebuild&&photoMode&&owner==activity&&!activity.isFinishing()&&!activity.isDestroyed()){
+   // A new camera session is needed when switching the preview template.
+   // The regular pause/resume hooks stop the old encoder and start the new one.
+   try{
+    activity.recreate();
+    return;
+   }catch(IllegalStateException ex){
+    Log.w(TAG,"reopen",ex);
+    notice(vi()?"Mở lại camera để áp dụng preview":"Reopen camera to apply preview settings");
+   }
+  }
+  restart();
+ }
+
  static void restart(){
   trackRotation(false);
   Recorder prior=active;active=null;if(prior!=null)prior.stop();
@@ -194,24 +233,26 @@ public final class Live {
   Spinner bits=option(box,"Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
   boolean smoothBefore=prefs.getBoolean("smooth",true);
   CheckBox smooth=new CheckBox(a);
-  smooth.setText(vi()?"Ưu tiên preview mượt khi bật Live (30 fps)":"Smooth preview with Live (30 fps)");
+  smooth.setText(vi()?"Ưu tiên preview mượt khi bật Live (dùng mẫu Video)":"Smooth preview with Live (Video template)");
   smooth.setChecked(smoothBefore);
   box.addView(smooth);
   CheckBox mic=new CheckBox(a);mic.setText(vi()?"Thu âm khi Live bật":"Record audio while Live is on");mic.setChecked(prefs.getBoolean("mic",false));box.addView(mic);
   new AlertDialog.Builder(a).setTitle("Live Photo").setView(scroll).setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,(d,i)->{
    int l=pre.getSelectedItemPosition(),r=post.getSelectedItemPosition();
    if(l+r==0){notice(vi()?"Chọn thời lượng lớn hơn 0":"Select a positive duration");return;}
-   if(saving.get()){notice(vi()?"Đang lưu, chưa áp dụng":"Saving, settings unchanged");return;}
+   if(busy())return;
    boolean audio=mic.isChecked();
    prefs.edit().putInt("pre",l).putInt("post",r).putInt("height",new int[]{480,720,1080}[res.getSelectedItemPosition()])
      .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("smooth",smooth.isChecked()).putBoolean("mic",audio).putBoolean("avc",codec.getSelectedItemPosition()==1).apply();
+   boolean rebuild=smoothBefore!=smooth.isChecked()||h!=prefs.getInt("height",DEFAULT_HEIGHT);
+   rebuild=rebuild&&prefs.getBoolean("live",false);
    if(audio&&a.checkSelfPermission("android.permission.RECORD_AUDIO")!=0){
+    reopenAfterPermission=rebuild&&photoMode;
     a.requestPermissions(new String[]{"android.permission.RECORD_AUDIO"},4718);
     notice(vi()?"Nếu thiếu quyền, clip sẽ không có tiếng":"No permission means silent video");
+    return;
    }
-   restart();
-   if(smoothBefore!=smooth.isChecked()||h!=prefs.getInt("height",DEFAULT_HEIGHT))notice(vi()?
-     "Mở lại camera để áp dụng cài đặt preview":"Reopen camera to apply preview settings");
+   applySettings(a,rebuild);
   }).show();
  }
  public static void image(Image i){

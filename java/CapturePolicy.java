@@ -20,9 +20,18 @@ final class CapturePolicy {
         return degrees == 180 ? 180 : 0;
     }
 
-    static boolean smooth(boolean live, boolean enabled, int intent, int ae) {
-        // Camera2 preview and ZSL only. The caller filters by module and repeating request.
-        return live && enabled && (intent == 1 || intent == 5) && ae != 0;
+    static int previewTemplate(boolean live, boolean smooth, int original) {
+        // CameraDevice templates 1 (PREVIEW), 5 (ZSL) and 3 (RECORD).
+        if (live && smooth && (original == 1 || original == 5)) return 3;
+        return original;
+    }
+
+    static boolean preferStream(int height, long duration, int bestHeight, long bestDuration, boolean smooth, boolean closerAspect) {
+        // The HAL may report zero when a minimum duration is unavailable.
+        if (smooth && (duration > 34000000L) != (bestDuration > 34000000L)) {
+            return duration <= 34000000L;
+        }
+        return height > bestHeight || (height == bestHeight && closerAspect);
     }
 
     static long nextFrame(long next, long pts, int fps) {

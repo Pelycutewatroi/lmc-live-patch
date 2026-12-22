@@ -73,6 +73,12 @@ final class Recorder {
   });
   worker.quitSafely();
  }
+ boolean hasPendingShot(){
+  synchronized(shots){
+   Shot last=shots.peekLast();
+   return !stopped&&last!=null&&now()-last.at<13000000;
+  }
+ }
  void shot(){
   synchronized(shots){
    if(shots.size()>=4)shots.removeFirst();

@@ -13,13 +13,20 @@ public class Test {
    assert CapturePolicy.rotation(6,4080,3060,90,false,180)==90;
    assert CapturePolicy.rotation(8,4080,3060,90,false,0)==270;
    assert CapturePolicy.rotation(3,4080,3060,90,false,0)==180;
-   assert CapturePolicy.smooth(true,true,1,1);
-   assert CapturePolicy.smooth(true,true,5,1);
-   assert !CapturePolicy.smooth(false,true,1,1);
-   assert !CapturePolicy.smooth(true,false,1,1);
-   assert !CapturePolicy.smooth(true,true,1,0);
-   assert !CapturePolicy.smooth(true,true,2,1);
-   assert !CapturePolicy.smooth(true,true,3,1);
+   for (int template = 1; template <= 6; template++) {
+     int expected = template == 1 || template == 5 ? 3 : template;
+     assert CapturePolicy.previewTemplate(true,true,template)==expected;
+     assert CapturePolicy.previewTemplate(false,true,template)==template;
+     assert CapturePolicy.previewTemplate(false,false,template)==template;
+     assert CapturePolicy.previewTemplate(true,false,template)==template;
+   }
+   assert CapturePolicy.preferStream(1080,33333333,720,33333333,true,false);
+   assert CapturePolicy.preferStream(720,33333333,1080,66666666,true,false);
+   assert !CapturePolicy.preferStream(1080,66666666,720,33333333,true,false);
+   assert CapturePolicy.preferStream(1080,66666666,720,33333333,false,false);
+   assert CapturePolicy.preferStream(1080,33333333,1080,33333333,true,true);
+   assert !CapturePolicy.preferStream(1080,66666666,1080,33333333,true,true);
+   System.out.println("Video template and stream priority OK");
    testCadence();
    System.out.println("Rotation, preview policy, frame cadence OK");
    Ring r=new Ring(2048);
