@@ -43,6 +43,12 @@ public class Test {
    Ring empty=new Ring(64);
    empty.add(new Ring.Packet(1000,0,new byte[1],false));
    try {empty.cut(1000,500,500); throw new AssertionError();} catch(IllegalStateException ok){}
+   // Preview khựng 2 s ngay sau khi bấm (HDR+ Enhanced) vẫn phải ra clip.
+   Ring gap=new Ring(4096);
+   for(int i=0;i<=75;i++)gap.add(new Ring.Packet(i*40000L,i%12==0?1:0,new byte[8],false));
+   for(int i=0;i<10;i++)gap.add(new Ring.Packet(5000000+i*40000L,i==0?1:0,new byte[8],false));
+   Ring.Clip g=gap.cut(3000000,1500000,2500000);
+   assert g.end==5360000 && g.start+g.pts==3000000;
    byte[] b=Files.readAllBytes(Paths.get("still.jpg")),v=Files.readAllBytes(Paths.get("clip.mp4"));
    byte[] out=Photo.join(b,v,1500000);
    assert Arrays.equals(b,Photo.original(out));

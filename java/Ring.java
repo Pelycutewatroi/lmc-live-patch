@@ -32,11 +32,12 @@ final class Ring {
   Clip c=new Clip(); c.start=start;
   long best=Long.MAX_VALUE;int count=0;
   for(Packet p:queue)if(p.us>=start&&p.us<=shutter+after&&!p.audio){
-   if(count>0&&p.us-c.end>450000)throw new IllegalStateException("Preview gap");
+   // HDR+ chụp sau khi bấm làm preview khựng: clip đứng hình thay vì bị bỏ.
+   if(count>0&&p.us-c.end>4000000)throw new IllegalStateException("Preview gap");
    c.end=p.us;count++;
    if(Math.abs(p.us-shutter)<best){best=Math.abs(p.us-shutter);c.pts=p.us-start;}
   }
-  if(count<2||best>250000)throw new IllegalStateException("No video at shutter");
+  if(count<2||best>1500000)throw new IllegalStateException("No video at shutter");
   for(Packet p:queue)if(p.us>=start&&p.us<=c.end)c.packets.add(p);
   c.packets.sort(Comparator.comparingLong(p->p.us));
   return c;

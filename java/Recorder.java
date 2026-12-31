@@ -51,7 +51,7 @@ final class Recorder {
   worker.start();h=new Handler(worker.getLooper());
   h.postDelayed(new Runnable(){public void run(){
    if(stopped)return;
-   if(latest==0||now()-latest>2500000){error("No YUV preview");return;}
+   if(latest==0||now()-latest>(hasPendingShot()?10000000:2500000)){error("No YUV preview");return;}
    PowerManager pm=app.getSystemService(PowerManager.class);
    if(pm.getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_SEVERE){error("Thermal");return;}
    h.postDelayed(this,2000);
@@ -272,7 +272,7 @@ final class Recorder {
    audio.startRecording();mic=true;status(this,"MIC • "+preset);
    AudioTimestamp ts=new AudioTimestamp();long samples=0,base=now(),lastLog=0;
    boolean calibrated=false;
-   while(!stopped&&now()-latest<1500000){
+   while(!stopped&&now()-latest<10000000){
     drain(aac,true);
     int k=aac.dequeueInputBuffer(10000);if(k<0)continue;
     ByteBuffer b=aac.getInputBuffer(k);b.clear();

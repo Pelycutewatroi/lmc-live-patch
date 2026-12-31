@@ -46,9 +46,43 @@ public final class Live {
   return info;
  }
 
+ // LMC: "on" = HDR+ Enhanced (chụp chùm sau khi bấm), "auto" = HDR+ thường (ZSL).
+ private static volatile SharedPreferences lmcPrefs;
+ private static SharedPreferences.OnSharedPreferenceChangeListener hdrListener;
+ private static boolean lastEnhanced;
+ static final String HDR_KEY="pref_camera_hdr_plus_key";
+
+ static boolean enhancedHdr(){
+  SharedPreferences p=lmcPrefs;
+  if(p==null)return false;
+  try{return "on".equals(p.getString(HDR_KEY,null));}
+  catch(ClassCastException ex){return false;}
+ }
+
+ // Đổi HDR thì mở lại phiên camera để template và stream khớp chế độ mới.
+ private static synchronized void watchHdr(){
+  if(hdrListener!=null)return;
+  lmcPrefs=app.getSharedPreferences(app.getPackageName()+"_preferences",0);
+  lastEnhanced=enhancedHdr();
+  hdrListener=(p,key)->{
+   if(!HDR_KEY.equals(key))return;
+   boolean enhanced=enhancedHdr();
+   if(enhanced==lastEnhanced)return;
+   lastEnhanced=enhanced;
+   Log.i(TAG,"hdr_enhanced="+enhanced);
+   main.post(()->{
+    Activity a=owner;Recorder r=active;
+    if(a==null||inVideo||saving.get()||(r!=null&&r.hasPendingShot()))return;
+    if(prefs.getBoolean("live",false)&&prefs.getBoolean("smooth",true))applySettings(a,true);
+   });
+  };
+  lmcPrefs.registerOnSharedPreferenceChangeListener(hdrListener);
+ }
+
  public static int previewTemplate(int original){
   SharedPreferences settings=prefs;
-  if(settings==null)return original;
+  // HDR nâng cao: giữ nguyên preview gốc (không RECORD, không khóa 30 fps, không giảm RAW).
+  if(settings==null||enhancedHdr())return original;
   return CapturePolicy.previewTemplate(settings.getBoolean("live",false),
       settings.getBoolean("smooth",true),original);
  }
@@ -97,10 +131,12 @@ public final class Live {
  public static void init(Context context){
   app=context.getApplicationContext();
   prefs=app.getSharedPreferences("live_local_v1",0);
+  watchHdr();
  }
 
  public static Size motionSize(String cameraId,int format,int width,int height){
   SharedPreferences settings=prefs;
+  if(format==android.graphics.ImageFormat.YUV_420_888)motionInput=null;
   if(settings==null||!settings.getBoolean("live",false)||format!=android.graphics.ImageFormat.YUV_420_888)return null;
   int limit=settings.getInt("height",DEFAULT_HEIGHT);
   if(limit<=480)return null;
