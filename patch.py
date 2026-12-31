@@ -152,13 +152,10 @@ hook('smali_classes2/lsf','invoke-virtual {p4}, Lluz;->a()Llzq;',
     invoke-static {v1, v2, v4}, Llive/Live;->preview(Landroid/hardware/camera2/CaptureRequest$Builder;Ljava/lang/String;Z)V
     :live_session_done''',True)
 hook('smali_classes3/ltt','invoke-virtual {v3}, Lluz;->a()Llzq;',
-     '''iget-boolean v6, v3, Lluz;->liveRecord:Z
-    if-eqz v6, :live_preview_done
-    iget-object v6, v3, Lluz;->a:Landroid/hardware/camera2/CaptureRequest$Builder;
+     '''iget-object v6, v3, Lluz;->a:Landroid/hardware/camera2/CaptureRequest$Builder;
     iget-object v7, v3, Lluz;->liveCamera:Ljava/lang/String;
-    const/4 v8, 0x0
-    invoke-static {v6, v7, v8}, Llive/Live;->preview(Landroid/hardware/camera2/CaptureRequest$Builder;Ljava/lang/String;Z)V
-    :live_preview_done''',True)
+    iget-boolean v8, v3, Lluz;->liveRecord:Z
+    invoke-static {v6, v7, v8}, Llive/Live;->repeating(Landroid/hardware/camera2/CaptureRequest$Builder;Ljava/lang/String;Z)V''',True)
 
 # Verify the Video reference and the two insertion points on the decoded R18 build.
 for name in ('clp', 'clx'):
@@ -167,7 +164,7 @@ for name in ('clp', 'clx'):
 processor=(root/'smali_classes3/ltt.smali').read_text()
 assert processor.count('->liveRepeating(')==1
 assert processor.index('if-eqz p4, :live_original_builder')<processor.index('->liveRepeating(')<processor.index('->addTarget(')
-assert processor.index('->addTarget(')<processor.index('Llive/Live;->preview(')<processor.index('Lluz;->a()Llzq;')
+assert processor.index('->addTarget(')<processor.index('Llive/Live;->repeating(')<processor.index('Lluz;->a()Llzq;')
 print('Video template reference, session and repeating hooks OK')
 
 # Only the standard repeating path can carry this plan. All surfaces are still
@@ -178,7 +175,11 @@ hook('smali_classes2/ltn',
      '''invoke-static {v0, p1}, Lltn;->livePreview(Llzp;I)Lluz;
     move-result-object v0''',
      '''iget-boolean p1, v0, Lluz;->liveRecord:Z
+    invoke-static {p1}, Llive/Live;->wantPlan(Z)Z
+    move-result p1
     if-eqz p1, :live_no_plan
+    iget-object p1, v0, Lluz;->a:Landroid/hardware/camera2/CaptureRequest$Builder;
+    invoke-static {p1}, Llive/Live;->planned(Landroid/hardware/camera2/CaptureRequest$Builder;)V
     new-instance p1, Llive/Preview;
     invoke-direct {p1}, Llive/Preview;-><init>()V
     iput-object p1, v0, Lluz;->livePlan:Llive/Preview;

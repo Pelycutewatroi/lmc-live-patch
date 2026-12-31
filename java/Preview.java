@@ -24,7 +24,7 @@ public final class Preview {
  }
 
  private static boolean enabled() {
-  return Live.photoMode && Live.previewTemplate(1) == 3;
+  return Live.photoMode && (Live.previewTemplate(1) == 3 || Live.rawOnly());
  }
 
  // Full request has already been built with the original targets and LMC tag.

@@ -79,10 +79,43 @@ public final class Live {
   lmcPrefs.registerOnSharedPreferenceChangeListener(hdrListener);
  }
 
+ // Preview khi HDR+ Enhanced: 0 gốc, 1 bớt RAW, 2 bớt RAW + 30 fps, 3 như HDR thường.
+ private static volatile CaptureRequest.Builder plannedBuilder;
+ static int hdrPreview(){
+  SharedPreferences s=prefs;
+  return s==null?0:s.getInt("hdr_preview",2);
+ }
+ static boolean rawOnly(){
+  SharedPreferences s=prefs;
+  if(s==null||!enhancedHdr())return false;
+  int mode=hdrPreview();
+  return (mode==1||mode==2)&&photoMode&&s.getBoolean("live",false)&&s.getBoolean("smooth",true);
+ }
+ public static boolean wantPlan(boolean record){return record||rawOnly();}
+ public static void planned(CaptureRequest.Builder request){plannedBuilder=request;}
+ public static void repeating(CaptureRequest.Builder request,String id,boolean record){
+  if(record){preview(request,id,false);return;}
+  if(request!=plannedBuilder||id==null||!rawOnly()||hdrPreview()!=2)return;
+  try{lock30(request,lens(id));}
+  catch(Exception ex){Log.w(TAG,"preview fps",ex);}
+ }
+
+ private static void lock30(CaptureRequest.Builder request,CameraCharacteristics info){
+  Integer ae=request.get(CaptureRequest.CONTROL_AE_MODE);
+  Range<Integer>[] ranges=info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+  if(ae==null||ae==CaptureRequest.CONTROL_AE_MODE_OFF||ranges==null)return;
+  for(Range<Integer> range:ranges){
+   if(range.getLower()==30&&range.getUpper()==30){
+    request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
+    return;
+   }
+  }
+ }
+
  public static int previewTemplate(int original){
   SharedPreferences settings=prefs;
-  // HDR nâng cao: giữ nguyên preview gốc (không RECORD, không khóa 30 fps, không giảm RAW).
-  if(settings==null||enhancedHdr())return original;
+  // HDR nâng cao: chỉ dùng template RECORD khi người dùng chọn "như HDR thường".
+  if(settings==null||(enhancedHdr()&&hdrPreview()!=3))return original;
   return CapturePolicy.previewTemplate(settings.getBoolean("live",false),
       settings.getBoolean("smooth",true),original);
  }
@@ -98,16 +131,7 @@ public final class Live {
    }else{
     request.set(CaptureRequest.CONTROL_CAPTURE_INTENT,CaptureRequest.CONTROL_CAPTURE_INTENT_VIDEO_RECORD);
    }
-   Integer ae=request.get(CaptureRequest.CONTROL_AE_MODE);
-   Range<Integer>[] ranges=info.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
-   if(ae!=null&&ae!=CaptureRequest.CONTROL_AE_MODE_OFF&&ranges!=null){
-    for(Range<Integer> range:ranges){
-     if(range.getLower()==30&&range.getUpper()==30){
-      request.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,range);
-      break;
-     }
-    }
-   }
+   lock30(request,info);
    Log.i(TAG,"smooth camera="+id+" template=RECORD session="+session+
        " fps="+request.get(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE));
   }catch(Exception ex){Log.w(TAG,"preview",ex);}
@@ -285,6 +309,10 @@ public final class Live {
   Spinner fps=option(box,vi()?"FPS tối đa":"Maximum FPS",new String[]{"15","24","30"},f==15?0:f==24?1:2);
   Spinner codec=option(box,vi()?"Mã hóa":"Codec",new String[]{"HEVC (H.265)","AVC (H.264)"},prefs.getBoolean("avc",false)?1:0);
   Spinner bits=option(box,"Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
+  int hdrBefore=hdrPreview();
+  Spinner hdr=option(box,vi()?"Preview khi HDR nâng cao":"Preview with HDR+ Enhanced",
+    vi()?new String[]{"Gốc (an toàn)","Bớt RAW","Bớt RAW + 30 fps","Như HDR thường"}
+        :new String[]{"Stock (safe)","Fewer RAW","Fewer RAW + 30 fps","Same as HDR+ On"},hdrBefore);
   boolean smoothBefore=prefs.getBoolean("smooth",true);
   CheckBox smooth=new CheckBox(a);
   smooth.setText(vi()?"Ưu tiên preview mượt khi bật Live (giảm tần suất RAW)":"Smooth preview with Live (lower RAW cadence)");
@@ -297,8 +325,8 @@ public final class Live {
    if(busy())return;
    boolean audio=mic.isChecked();
    prefs.edit().putInt("pre",l).putInt("post",r).putInt("height",new int[]{480,720,1080}[res.getSelectedItemPosition()])
-     .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("smooth",smooth.isChecked()).putBoolean("mic",audio).putBoolean("avc",codec.getSelectedItemPosition()==1).apply();
-   boolean rebuild=smoothBefore!=smooth.isChecked()||h!=prefs.getInt("height",DEFAULT_HEIGHT);
+     .putInt("fps",new int[]{15,24,30}[fps.getSelectedItemPosition()]).putInt("mbps",bits.getSelectedItemPosition()*2).putBoolean("smooth",smooth.isChecked()).putInt("hdr_preview",hdr.getSelectedItemPosition()).putBoolean("mic",audio).putBoolean("avc",codec.getSelectedItemPosition()==1).apply();
+   boolean rebuild=smoothBefore!=smooth.isChecked()||hdrBefore!=hdr.getSelectedItemPosition()||h!=prefs.getInt("height",DEFAULT_HEIGHT);
    rebuild=rebuild&&prefs.getBoolean("live",false);
    if(audio&&a.checkSelfPermission("android.permission.RECORD_AUDIO")!=0){
     reopenAfterPermission=rebuild&&photoMode;

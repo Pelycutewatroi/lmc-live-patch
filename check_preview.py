@@ -57,7 +57,8 @@ public class CameraCaptureSession {
 source('live/Live','''package live;
 class Live {
  static final String TAG="test";
- static boolean photoMode,live,smooth;
+ static boolean photoMode,live,smooth,only;
+ static boolean rawOnly(){return only;}
  static int previewTemplate(int template){return CapturePolicy.previewTemplate(live,smooth,template);}
 }''')
 source('live/PreviewTest','''package live;
@@ -66,8 +67,8 @@ import android.view.Surface;
 import java.util.*;
 public class PreviewTest {
  public static void main(String[] args)throws Exception {
-  for(int mask=0;mask<128;mask++) {
-   Live.live=(mask&1)!=0; Live.smooth=(mask&2)!=0; Live.photoMode=(mask&4)!=0;
+  for(int mask=0;mask<256;mask++) {
+   Live.only=(mask&128)!=0; Live.live=(mask&1)!=0; Live.smooth=(mask&2)!=0; Live.photoMode=(mask&4)!=0;
    boolean useRaw=(mask&8)!=0, useYuv=(mask&16)!=0,extra=(mask&32)!=0, reject=(mask&64)!=0;
    Preview plan=new Preview();
    CaptureRequest.Builder b=new CaptureRequest.Builder();
@@ -81,7 +82,7 @@ public class PreviewTest {
    assert b.targets.equals(full.targets);
    CameraCaptureSession s=new CameraCaptureSession();s.reject=reject;
    int seq=Preview.submit(plan,s,full,null,null);
-   boolean expected=(mask&63)==31;
+   boolean expected=Live.photoMode&&((Live.live&&Live.smooth)||Live.only)&&useRaw&&useYuv&&!extra;
    assert s.tries==(expected?1:0):mask;
    assert s.requests.get(0)==full;
    if(expected&&!reject){
@@ -97,7 +98,7 @@ public class PreviewTest {
    assert Preview.submit(null,s,full,null,null)==100;
    assert s.requests.get(0)==full;
   }
-  System.out.println("Preview RAW cadence, 128 cases, original fallback and tags OK");
+  System.out.println("Preview RAW cadence, 256 cases, original fallback and tags OK");
  }
 }''')
 subprocess.run(['javac','--release','8','-d',str(root),'java/CapturePolicy.java','java/Preview.java',
