@@ -79,25 +79,23 @@ public final class Live {
   lmcPrefs.registerOnSharedPreferenceChangeListener(hdrListener);
  }
 
- // Preview khi HDR+ Enhanced: 0 gốc, 1 bớt RAW, 2 bớt RAW + 30 fps, 3 như HDR thường.
+ // Preview khi HDR+ Enhanced: 0 gốc, 1 bớt RAW. Không khóa 30 fps: chùm chụp phơi lâu hơn
+ // 33 ms xen với preview 30 fps thì ra khung đen.
  private static volatile CaptureRequest.Builder plannedBuilder;
  static int hdrPreview(){
   SharedPreferences s=prefs;
-  return s==null?0:s.getInt("hdr_preview",2);
+  return s==null||s.getInt("hdr_preview",1)==0?0:1;
  }
  static boolean rawOnly(){
   SharedPreferences s=prefs;
   if(s==null||!enhancedHdr())return false;
   int mode=hdrPreview();
-  return (mode==1||mode==2)&&photoMode&&s.getBoolean("live",false)&&s.getBoolean("smooth",true);
+  return mode==1&&photoMode&&s.getBoolean("live",false)&&s.getBoolean("smooth",true);
  }
  public static boolean wantPlan(boolean record){return record||rawOnly();}
  public static void planned(CaptureRequest.Builder request){plannedBuilder=request;}
  public static void repeating(CaptureRequest.Builder request,String id,boolean record){
-  if(record){preview(request,id,false);return;}
-  if(request!=plannedBuilder||id==null||!rawOnly()||hdrPreview()!=2)return;
-  try{lock30(request,lens(id));}
-  catch(Exception ex){Log.w(TAG,"preview fps",ex);}
+  if(record)preview(request,id,false);
  }
 
  private static void lock30(CaptureRequest.Builder request,CameraCharacteristics info){
@@ -114,8 +112,8 @@ public final class Live {
 
  public static int previewTemplate(int original){
   SharedPreferences settings=prefs;
-  // HDR nâng cao: chỉ dùng template RECORD khi người dùng chọn "như HDR thường".
-  if(settings==null||(enhancedHdr()&&hdrPreview()!=3))return original;
+  // HDR nâng cao: giữ template gốc, không khóa 30 fps.
+  if(settings==null||enhancedHdr())return original;
   return CapturePolicy.previewTemplate(settings.getBoolean("live",false),
       settings.getBoolean("smooth",true),original);
  }
@@ -311,8 +309,8 @@ public final class Live {
   Spinner bits=option(box,"Mbps",new String[]{"Auto","2","4","6","8"},prefs.getInt("mbps",0)/2);
   int hdrBefore=hdrPreview();
   Spinner hdr=option(box,vi()?"Preview khi HDR nâng cao":"Preview with HDR+ Enhanced",
-    vi()?new String[]{"Gốc (an toàn)","Bớt RAW","Bớt RAW + 30 fps","Như HDR thường"}
-        :new String[]{"Stock (safe)","Fewer RAW","Fewer RAW + 30 fps","Same as HDR+ On"},hdrBefore);
+    vi()?new String[]{"Gốc (an toàn)","Bớt RAW (mượt hơn)"}
+        :new String[]{"Stock (safe)","Fewer RAW (smoother)"},hdrBefore);
   boolean smoothBefore=prefs.getBoolean("smooth",true);
   CheckBox smooth=new CheckBox(a);
   smooth.setText(vi()?"Ưu tiên preview mượt khi bật Live (giảm tần suất RAW)":"Smooth preview with Live (lower RAW cadence)");
