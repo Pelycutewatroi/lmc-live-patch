@@ -42,6 +42,7 @@ final class Recorder {
   long at,wall=System.currentTimeMillis();boolean sensor;
   final int deviceAngle=Live.angle;
   final String cameraId;
+  Ring.Clip clip;
   Shot(long t,String camera){at=t;cameraId=camera;}
  }
  Recorder(Context c,SharedPreferences p){
@@ -61,8 +62,21 @@ final class Recorder {
   if(stopped)return;
   Log.w(TAG,msg);stop();status(this,"ERROR "+msg);
  }
+ // Cắt clip ngay sau post-roll: ảnh HDR+ Enhanced lưu chậm, đợi tới lúc lưu thì mất video.
+ void grab(Shot s,boolean force){
+  synchronized(s){
+   if(s.clip!=null||videoFormat==null||(!force&&ring.last<s.at+post))return;
+   try{s.clip=ring.cut(s.at,pre,post);}
+   catch(IllegalStateException e){Log.w(TAG,"clip",e);}
+  }
+ }
  void stop(){
   if(stopped)return;
+  // Rời app khi ảnh chưa lưu xong: cắt phần đang có và giữ lại cho lúc lưu.
+  synchronized(shots){
+   for(Shot s:shots)grab(s,true);
+   if(!shots.isEmpty())Live.retired=this;
+  }
   stopped=true;
   synchronized(ring){ring.notifyAll();}
   h.post(()->{
@@ -80,10 +94,16 @@ final class Recorder {
   }
  }
  void shot(){
+  final Shot shot=new Shot(now(),camera);
   synchronized(shots){
    if(shots.size()>=4)shots.removeFirst();
-   shots.add(new Shot(now(),camera));
+   shots.add(shot);
   }
+  h.postDelayed(new Runnable(){int tries;public void run(){
+   if(stopped||shot.clip!=null)return;
+   grab(shot,tries>=16);
+   if(shot.clip==null&&++tries<=16)h.postDelayed(this,250);
+  }},post/1000+300);
   status(this,vi()?"Đang chụp":"Capturing");
  }
  void sensor(long sensorUs){
@@ -96,7 +116,7 @@ final class Recorder {
  }
  Shot take(long wall){
   synchronized(shots){
-   shots.removeIf(s->System.currentTimeMillis()-s.wall>13000);
+   shots.removeIf(s->System.currentTimeMillis()-s.wall>90000);
    Shot best=null;
    for(Shot s:shots)if(best==null||Math.abs(s.wall-wall)<Math.abs(best.wall-wall))best=s;
    if(best!=null&&Math.abs(best.wall-wall)>3500)return null;
@@ -317,11 +337,12 @@ final class Recorder {
   if(Looper.myLooper()==Looper.getMainLooper())throw new IOException("UI thread");
   long deadline=now()+post+600000;
   synchronized(ring){
-   while(!stopped&&ring.last<shot.at+post&&now()<deadline)ring.wait(65);
+   while(shot.clip==null&&!stopped&&ring.last<shot.at+post&&now()<deadline)ring.wait(65);
   }
-  if(stopped||videoFormat==null)throw new IOException("Interrupted");
+  if(!stopped)grab(shot,true);
+  Ring.Clip c=shot.clip;
+  if(c==null||videoFormat==null)throw new IOException("Interrupted");
   status(this,vi()?"Đang lưu":"Saving");
-  Ring.Clip c=ring.cut(shot.at,pre,post);
   File tmp=File.createTempFile("live",".mp4",app.getCacheDir());
   try{
    int orientation=rotation(jpeg,shot);

@@ -26,7 +26,7 @@ public final class Live {
  static final String TAG="LMC-Live";
  static final Handler main=new Handler(Looper.getMainLooper());
  public static volatile boolean photoMode;
- static volatile Recorder active;
+ static volatile Recorder active,retired;
  static volatile Activity owner;
  static volatile Context app;
  static Button button;
@@ -361,11 +361,19 @@ public final class Live {
   if(name==null||!name.matches("IMG_[0-9]{8}_[0-9]{6}_[0-9]{3}(?:\\.MP|\\.MV)?\\.jpg")||app==null)return name;
   Recorder r=active;
   boolean tagged=name.endsWith(".MP.jpg")||name.endsWith(".MV.jpg");
-  if((r==null||r.stopped)&&!tagged)return name;
+  Recorder old=retired;
+  if((r==null||r.stopped)&&old==null&&!tagged)return name;
   if(Looper.myLooper()==Looper.getMainLooper()||!saving.compareAndSet(false,true))return name;
   try{
    long wall=timestamp(name);
    Recorder.Shot shot=r==null||r.stopped?null:r.take(wall);
+   Recorder from=r;
+   if(shot==null&&old!=null){
+    shot=old.take(wall);from=old;
+    if(old.shots.isEmpty()&&retired==old)retired=null;
+   }
+   final Recorder source=from;
+   final Recorder.Shot taken=shot;
    if(shot==null&&!tagged)return name;
    ContentResolver cr=app.getContentResolver();
    if(uri!=null){
@@ -387,7 +395,7 @@ public final class Live {
    }
    byte[] result=null;boolean live=false;
    if(shot!=null){
-    try{result=mux.submit(()->r.finish(b,shot)).get(8,TimeUnit.SECONDS);live=true;}
+    try{result=mux.submit(()->source.finish(b,taken)).get(8,TimeUnit.SECONDS);live=true;}
     catch(Exception error){Log.w(TAG,"still",error);notice(vi()?"Thiếu video, giữ ảnh tĩnh":"No usable video, saved still");}
    }
    if(!live){
