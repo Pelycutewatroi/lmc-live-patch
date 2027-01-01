@@ -3,6 +3,14 @@ import java.nio.file.*;
 import java.util.*;
 public class Test {
  public static void main(String[] args) throws Exception {
+  {
+   long[] w=CapturePolicy.window(false,1500000,1500000);assert w[0]==1500000&&w[1]==1500000;
+   w=CapturePolicy.window(true,1500000,1500000);assert w[0]==2700000&&w[1]==300000;
+   w=CapturePolicy.window(true,5000000,5000000);assert w[0]==5000000&&w[1]==300000;
+   w=CapturePolicy.window(true,0,1500000);assert w[0]==1200000&&w[1]==300000;
+   w=CapturePolicy.window(true,1500000,0);assert w[0]==1500000&&w[1]==0;
+   System.out.println("Compat window OK");
+  }
    // Portrait JPEG pixels already rotated by LMC. EXIF says "normal".
    assert CapturePolicy.rotation(1,3060,4080,90,false,0)==90;
    assert CapturePolicy.rotation(1,3060,4080,90,false,180)==270;

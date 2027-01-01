@@ -34,6 +34,13 @@ final class CapturePolicy {
         return height > bestHeight || (height == bestHeight && closerAspect);
     }
 
+    // HDR+ Enhanced: sau khi bấm camera tụt fps và GPU bận, nên dồn clip về trước lúc chụp.
+    static long[] window(boolean enhanced, long pre, long post) {
+        if (!enhanced) return new long[]{pre, post};
+        long after = Math.min(post, 300000);
+        return new long[]{Math.min(pre + post - after, 5000000), after};
+    }
+
     static long nextFrame(long next, long pts, int fps) {
         long interval = 1000000L / fps;
         // Keep the sampling phase for 30 -> 24 fps. Reset after a source gap.

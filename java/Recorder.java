@@ -43,6 +43,7 @@ final class Recorder {
   final int deviceAngle=Live.angle;
   final String cameraId;
   Ring.Clip clip;
+  long pre,post;boolean enhanced;
   Shot(long t,String camera){at=t;cameraId=camera;}
  }
  Recorder(Context c,SharedPreferences p){
@@ -65,8 +66,8 @@ final class Recorder {
  // Cắt clip ngay sau post-roll: ảnh HDR+ Enhanced lưu chậm, đợi tới lúc lưu thì mất video.
  void grab(Shot s,boolean force){
   synchronized(s){
-   if(s.clip!=null||videoFormat==null||(!force&&ring.last<s.at+post))return;
-   try{s.clip=ring.cut(s.at,pre,post);}
+   if(s.clip!=null||videoFormat==null||(!force&&ring.last<s.at+s.post))return;
+   try{s.clip=ring.cut(s.at,s.pre,s.post);}
    catch(IllegalStateException e){Log.w(TAG,"clip",e);}
   }
  }
@@ -95,6 +96,9 @@ final class Recorder {
  }
  void shot(){
   final Shot shot=new Shot(now(),camera);
+  shot.enhanced=Live.enhancedHdr();
+  long[] window=CapturePolicy.window(shot.enhanced,pre,post);
+  shot.pre=window[0];shot.post=window[1];
   synchronized(shots){
    if(shots.size()>=4)shots.removeFirst();
    shots.add(shot);
@@ -103,7 +107,7 @@ final class Recorder {
    if(stopped||shot.clip!=null)return;
    grab(shot,tries>=16);
    if(shot.clip==null&&++tries<=16)h.postDelayed(this,250);
-  }},post/1000+300);
+  }},shot.post/1000+300);
   status(this,vi()?"Đang chụp":"Capturing");
  }
  void sensor(long sensorUs){
@@ -335,9 +339,9 @@ final class Recorder {
  }
  byte[] finish(byte[] jpeg,Shot shot)throws Exception{
   if(Looper.myLooper()==Looper.getMainLooper())throw new IOException("UI thread");
-  long deadline=now()+post+600000;
+  long deadline=now()+shot.post+600000;
   synchronized(ring){
-   while(shot.clip==null&&!stopped&&ring.last<shot.at+post&&now()<deadline)ring.wait(65);
+   while(shot.clip==null&&!stopped&&ring.last<shot.at+shot.post&&now()<deadline)ring.wait(65);
   }
   if(!stopped)grab(shot,true);
   Ring.Clip c=shot.clip;
@@ -360,7 +364,7 @@ final class Recorder {
     mux.stop();
    }finally{mux.release();}
    Log.i(TAG,"pre_us="+c.pts+" post_us="+(c.end-c.start-c.pts)+" sensor="+shot.sensor+" dropped="+dropped);
-   if(c.pts+250000<pre||c.end-c.start-c.pts+250000<post)notice((vi()?"Clip ngắn: trước/sau ":"Short clip: before/after ")+c.pts/100000/10.0+"/"+(c.end-c.start-c.pts)/100000/10.0+" s, "+(vi()?"cài ":"set ")+pre/1000000.0+"/"+post/1000000.0+" s");
+   if(c.pts+250000<shot.pre||c.end-c.start-c.pts+250000<shot.post)notice((vi()?"Clip ngắn: trước/sau ":"Short clip: before/after ")+c.pts/100000/10.0+"/"+(c.end-c.start-c.pts)/100000/10.0+" s, "+(vi()?"cài ":"set ")+shot.pre/1000000.0+"/"+shot.post/1000000.0+" s");
    return Photo.join(jpeg,java.nio.file.Files.readAllBytes(tmp.toPath()),c.pts);
   }finally{tmp.delete();if(!stopped)ready();}
  }
