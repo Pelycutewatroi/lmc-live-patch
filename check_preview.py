@@ -11,11 +11,12 @@ def check():
     assert 'Llive/Preview;->submit(' in patch, 'repeating request still submits every RAW target on every frame'
     assert 'Llive/Preview;->target(' in patch
     assert 'Llive/Preview;->prepare(' in patch
+    assert 'Llive/Preview;->beforeCapture(' in patch
 if __name__!='__main__':
     raise RuntimeError('run as a script')
 check()
 source('android/view/Surface','package android.view; public class Surface {}')
-source('android/os/Handler','package android.os; public class Handler {}')
+source('android/os/Handler','''package android.os; public class Handler {\n public Runnable pending;\n public boolean postDelayed(Runnable r,long ms){pending=r;return true;}\n public void removeCallbacks(Runnable r){if(pending==r)pending=null;}\n}''')
 source('android/util/Log','''package android.util; public class Log {
  public static int i(String t,String s){return 0;}
  public static int w(String t,String s,Throwable e){return 0;}
@@ -59,6 +60,8 @@ class Live {
  static final String TAG="test";
  static boolean photoMode,live,smooth,only;
  static boolean rawOnly(){return only;}
+ static boolean enhanced;
+ static boolean enhancedHdr(){return enhanced;}
  static int previewTemplate(int template){return CapturePolicy.previewTemplate(live,smooth,template);}
 }''')
 source('live/PreviewTest','''package live;
@@ -98,6 +101,28 @@ public class PreviewTest {
    assert Preview.submit(null,s,full,null,null)==100;
    assert s.requests.get(0)==full;
   }
+  for(boolean enhanced:new boolean[]{false,true}) {
+   Live.enhanced=enhanced;Live.only=true;Live.photoMode=true;
+   Preview plan=new Preview();
+   CaptureRequest.Builder b=new CaptureRequest.Builder();
+   Surface raw=new Surface(),yuv=new Surface(),screen=new Surface();
+   plan.target(screen,34);plan.target(raw,32);plan.target(yuv,35);
+   b.addTarget(screen);b.addTarget(raw);b.addTarget(yuv);
+   CaptureRequest full=b.build();plan.prepare(b);
+   CameraCaptureSession s=new CameraCaptureSession();
+   android.os.Handler h=new android.os.Handler();
+   Preview.submit(plan,s,full,null,h);
+   Preview.beforeCapture(s);
+   assert s.requests.size()==(enhanced?1:4);
+   assert (h.pending!=null)==enhanced;
+   if(enhanced){
+    Preview.submit(plan,s,full,null,h);
+    assert s.requests.size()==1;
+    h.pending.run();
+    assert s.requests.size()==4;
+   }
+  }
+  System.out.println("Preview capture hold OK");
   System.out.println("Preview RAW cadence, 256 cases, original fallback and tags OK");
  }
 }''')

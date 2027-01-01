@@ -339,7 +339,7 @@ final class Recorder {
     mux.stop();
    }finally{mux.release();}
    Log.i(TAG,"pre_us="+c.pts+" post_us="+(c.end-c.start-c.pts)+" sensor="+shot.sensor+" dropped="+dropped);
-   if(c.pts+250000<pre||c.end-c.start-c.pts+250000<post)notice(vi()?"Clip ngắn do thiếu khung hình":"Short clip: missing frames");
+   if(c.pts+250000<pre||c.end-c.start-c.pts+250000<post)notice((vi()?"Clip ngắn: trước/sau ":"Short clip: before/after ")+c.pts/100000/10.0+"/"+(c.end-c.start-c.pts)/100000/10.0+" s, "+(vi()?"cài ":"set ")+pre/1000000.0+"/"+post/1000000.0+" s");
    return Photo.join(jpeg,java.nio.file.Files.readAllBytes(tmp.toPath()),c.pts);
   }finally{tmp.delete();if(!stopped)ready();}
  }

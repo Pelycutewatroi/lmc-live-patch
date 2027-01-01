@@ -79,6 +79,13 @@ hook('smali_classes2/lut',
      'invoke-static/range {p3 .. p3}, Llive/Live;->focus(Landroid/hardware/camera2/TotalCaptureResult;)V')
 
 # Carry the real camera ID to the final builder, including session parameters.
+luu=root/'smali_classes2/luu.smali'
+text=luu.read_text()
+for name,arg in (('capture','Landroid/hardware/camera2/CaptureRequest;'),('captureBurst','Ljava/util/List;')):
+    call=f'invoke-virtual {{v0, p1, v1, p3}}, Landroid/hardware/camera2/CameraCaptureSession;->{name}({arg}'
+    assert text.count(call)==1,name
+    text=text.replace(call,'invoke-static {v0}, Llive/Preview;->beforeCapture(Landroid/hardware/camera2/CameraCaptureSession;)V\n\n    '+call)
+luu.write_text(text)
 hook('smali_classes2/luz', '.field public final a:Landroid/hardware/camera2/CaptureRequest$Builder;',
      '.field public liveCamera:Ljava/lang/String;')
 hook('smali_classes3/luw',

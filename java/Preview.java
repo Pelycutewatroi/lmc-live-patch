@@ -8,7 +8,7 @@ import android.util.Log;
 import android.view.Surface;
 import java.util.Arrays;
 
-/** Kế hoạch riêng cho từng yêu cầu lặp. Không giữ Session hoặc Surface toàn cục. */
+/** Kế hoạch riêng cho từng yêu cầu lặp. Chỉ nhớ lệnh lặp gần nhất để trả đủ RAW lúc chụp. */
 public final class Preview {
  private Surface raw;
  private int targets, rawCount, yuvCount;
@@ -47,10 +47,61 @@ public final class Preview {
   }
  }
 
- public static int submit(Preview plan, CameraCaptureSession session, CaptureRequest full,
+ // HDR+ Enhanced: lệnh chụp xen kẽ với preview. Preview bật/tắt RAW từng khung thì
+ // chùm chụp ra khung đen, nên giữ đủ RAW trong lúc chụp.
+ private static final long HOLD_MS = 2500;
+ private static Preview lastPlan;
+ private static CameraCaptureSession lastSession;
+ private static CaptureRequest lastFull;
+ private static CameraCaptureSession.CaptureCallback lastCallback;
+ private static Handler lastHandler;
+ private static boolean holding;
+ private static final Runnable RESUME = new Runnable() {
+  @Override public void run() { resume(); }
+ };
+
+ public static synchronized int submit(Preview plan, CameraCaptureSession session, CaptureRequest full,
                           CameraCaptureSession.CaptureCallback callback, Handler handler)
                           throws CameraAccessException {
-  if (plan != null && enabled()) {
+  if (session != lastSession) holding = false;
+  lastPlan = plan;
+  lastSession = session;
+  lastFull = full;
+  lastCallback = callback;
+  lastHandler = handler;
+  return send(plan, session, full, callback, handler);
+ }
+
+ public static synchronized void beforeCapture(CameraCaptureSession session) {
+  if (session != lastSession || lastPlan == null || lastPlan.fourth == null
+      || lastHandler == null || !Live.enhancedHdr() || !enabled()) return;
+  try {
+   if (!holding) {
+    session.setRepeatingRequest(lastFull, lastCallback, lastHandler);
+    holding = true;
+    Log.i(Live.TAG, "capture: preview full RAW");
+   }
+   lastHandler.removeCallbacks(RESUME);
+   lastHandler.postDelayed(RESUME, HOLD_MS);
+  } catch (Exception e) {
+   Log.w(Live.TAG, "capture hold", e);
+  }
+ }
+
+ private static synchronized void resume() {
+  if (!holding) return;
+  holding = false;
+  try {
+   send(lastPlan, lastSession, lastFull, lastCallback, lastHandler);
+  } catch (Exception e) {
+   Log.w(Live.TAG, "resume cadence", e);
+  }
+ }
+
+ private static int send(Preview plan, CameraCaptureSession session, CaptureRequest full,
+                         CameraCaptureSession.CaptureCallback callback, Handler handler)
+                         throws CameraAccessException {
+  if (plan != null && enabled() && !(holding && Live.enhancedHdr())) {
    if (plan.fourth != null && plan.fourth.getTag() == full.getTag()) {
     try {
      int sequence = session.setRepeatingBurst(
